@@ -69,6 +69,11 @@ on = "!yobox"                       # yobox has no emacs init (no --modules)
 keep = "always"
 on_change = "defer"                 # never restart a running editor under me
 dropin = '''
+[Unit]
+# only where the notes are (synced by syncthing): without them it would stop
+# at "Non-existent agenda file ~/org/todo.org" and never finish starting
+ConditionPathIsDirectory=%h/org/roam
+
 [Service]
 Environment="EMACS_ARGS=--modules orgmcp"
 '''
