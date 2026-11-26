@@ -69,8 +69,16 @@ def failure(sysctl: Systemctl, unit: str) -> dict:
         lines = j.stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired):
         lines = []
-    return {"unit": unit, "result": props.get("Result", ""), "status": props.get("ExecMainStatus", ""),
-            "restarts": props.get("NRestarts", ""), "log": lines}  # fmt: skip
+    return {"unit": unit, "result": props.get("Result", ""), "status": _int(props.get("ExecMainStatus")),
+            "restarts": _int(props.get("NRestarts")), "log": lines}  # fmt: skip
+
+
+def _int(value: str | None) -> int | None:
+    """A systemctl show number, or None when systemd didn't say."""
+    try:
+        return int(value or "")
+    except ValueError:
+        return None
 
 
 def mail(to: str, unit: str) -> bool:

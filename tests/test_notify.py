@@ -69,4 +69,14 @@ def test_notify_failed_cmd(tmp_path, monkeypatch, fake_messnet):
     assert r.exit_code == 0, r.output
     [argv] = fake_messnet()
     assert argv[1:4] == ["systemd.unit.failed.v1", "-s", "a.service"]
-    assert 'result:="exit-code"' in argv and 'status:="3"' in argv and 'host:="haiku"' in argv
+    assert 'result:="exit-code"' in argv and 'status:=3' in argv and 'host:="haiku"' in argv
+
+
+def test_failure_numbers(monkeypatch):
+    class Sys:
+        def run(self, *args, check=True):
+            return subprocess.CompletedProcess(args, 0, "Result=exit-code\nExecMainStatus=1\nNRestarts=\n", "")
+
+    monkeypatch.setattr(notify.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "l1\nl2\n", ""))
+    d = notify.failure(Sys(), "x.service")
+    assert d == {"unit": "x.service", "result": "exit-code", "status": 1, "restarts": None, "log": ["l1", "l2"]}
