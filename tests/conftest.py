@@ -1,0 +1,25 @@
+from pathlib import Path
+
+import pytest
+
+EXAMPLE = Path(__file__).parent.parent / "examples" / "config.toml"
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    """Keep every test away from the real manifest, hostname, messnet and mail."""
+    from dee import notify
+
+    monkeypatch.setattr(notify, "find", lambda exe: None)
+    monkeypatch.setenv("DEE_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("DEE_HOST", "haiku")
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("DEE_UNIT_DIR", str(tmp_path / "units"))
+    monkeypatch.setenv("DEE_STATE_DIR", str(tmp_path / "state"))
+
+
+@pytest.fixture
+def example(tmp_path) -> Path:
+    p = tmp_path / "config.toml"
+    p.write_text(EXAMPLE.read_text())
+    return p

@@ -1,0 +1,14 @@
+.claude
+.beads
+.venv
+*.egg-info
+*.py[oc]
+__pycache__
+.envrc
+.direnv
+dist
+wheels
+build
+.pytest_cache
+.ruff_cache
+uv.lock

@@ -1,0 +1,140 @@
+# ~/.config/dee/config.toml: one manifest for every account (shared with vcsh).
+#
+# Each host runs the units whose `on` selector matches it.  Selectors use the
+# same grammar as ssh-tun:
+#   "seat"            hosts tagged seat (or named seat)
+#   "home+seat"       tagged home AND seat
+#   "work+!gpu"       work but not gpu
+#   "haiku, hokum"    either (a list of strings works too)
+#   "*"               every declared host
+#
+# keep:      always  - started at boot (needs linger), whether or not I'm logged in
+#            session - only while my X11 session is up (x11-session.target)
+#            manual  - installed, never started automatically
+# on_change: none | reload | restart | defer  (what `dee sync` does when a
+#            unit's effective definition, or a watched file, changes)
+
+# ---- hosts ------------------------------------------------------------------
+# Tags: home/work (site), seat (I sit at it), x11 (runs my X session),
+# laptop, gpu.  `account` defaults to whatever ssh
+# picks; the work hosts use a different user name.
+
+[hosts.hokum]
+tags = ["home", "seat", "x11", "laptop"]
+
+[hosts.haiku]
+tags = ["home", "seat", "x11"]
+
+[hosts.hal]
+tags = ["home"]
+
+[hosts.heather]
+tags = ["home", "seat", "x11", "laptop"]
+account = "bviren"
+
+[hosts.yobox]
+tags = ["home"]
+
+[hosts.yozen]
+tags = ["home"]
+
+[hosts.wcgpu0]
+tags = ["work", "gpu"]
+account = "bviren"
+
+[hosts.hierocles]
+tags = ["work", "x11"]
+account = "bviren"
+
+# ---- long-running services ----------------------------------------------------
+
+[units.syncthing]
+unit = "syncthing.service"          # the packaged unit
+on = "*"
+keep = "always"
+on_change = "restart"
+dropin = '''
+[Service]
+ExecStart=
+ExecStart=/usr/bin/syncthing serve --no-browser --no-restart --gui-address=unix://%h/.config/syncthing/gui.sock
+'''
+
+[units.emacs-org-mcp]
+unit = "emacs@org-mcp.service"
+on = "*"
+keep = "always"
+on_change = "defer"                 # never restart a running editor under me
+
+[units.emacs-sticky]
+unit = "emacs@sticky.service"
+on = "seat"
+keep = "session"
+on_change = "defer"
+
+[units.emacs-atomic-chrome]
+unit = "emacs@atomic-chrome.service"
+on = "seat"
+keep = "session"
+on_change = "defer"
+
+[units.promnesia]
+on = "seat"
+keep = "always"
+on_change = "restart"
+
+[units.grasp-server]
+on = "x11"
+keep = "session"
+on_change = "restart"
+
+[units.arbtt]
+on = "haiku, heather, hierocles"
+keep = "session"
+on_change = "restart"
+
+# llama-cpp-embedding: omitted pending a rework (model download as
+# ExecStartPre, GPU gating).  When it's back:
+# [units.llama-cpp-embedding]
+# on = "gpu"
+# keep = "always"
+
+# agentsview: runs locally wherever it's used, started on demand by web-ui
+# (so it falls under the web-ui-* foreign units).  No `pg push --watch` unit.
+
+# ---- scheduled jobs (oneshot .service + .timer) -------------------------------
+
+[units.recoll-index]
+unit = "recoll-index.timer"
+on = "home"
+
+[units.backup]
+unit = "backup.timer"
+on = "home"
+
+[units.vcsh-fetch]
+unit = "vcsh-fetch.timer"
+on = "*"
+
+[units.moca-ping]
+unit = "moca-ping.timer"
+on = "haiku"
+
+[units.update-doxy]
+unit = "update-doxy.timer"
+on = "hierocles"
+
+# ---- per-host overrides -------------------------------------------------------
+# Become ~/.local/share/systemd/user/<unit>.d/50-dee-host.conf on that host.
+#
+# [overrides.haiku.backup]
+# dropin = '''
+# [Timer]
+# OnCalendar=*-*-* 04:13
+# '''
+
+# ---- units other tools write --------------------------------------------------
+# ssh-tun, web-ui and messnet generate their own units; dee reports on them
+# but never writes, starts or stops them.
+
+[foreign]
+units = ["ssh-tun-*", "web-ui-*", "messnet.service"]

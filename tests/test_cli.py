@@ -1,0 +1,68 @@
+from click.testing import CliRunner
+
+from dee.cli import cli
+
+
+def run(*args, code=0):
+    r = CliRunner().invoke(cli, list(args))
+    assert r.exit_code == code, r.output
+    return r
+
+
+def test_help():
+    out = run("--help").output
+    assert "hosts" in out and "show" in out and "sync" in out
+
+
+def test_hosts(example):
+    lines = run("hosts").output.splitlines()
+    assert lines[0].split() == ["HOST", "SSH", "TAGS"]
+    [mine] = [ln for ln in lines if ln.startswith("*")]
+    assert mine.split() == ["*", "haiku", "haiku", "home,seat,x11"]
+    assert any("bviren@wcgpu0" in ln for ln in lines)
+
+
+def test_hosts_undeclared(example):
+    r = run("--host", "elsewhere", "hosts")
+    assert "elsewhere, is not in" in r.output and not any(ln.startswith("*") for ln in r.output.splitlines())
+
+
+def test_show_this_host(example):
+    out = run("show").output
+    assert out.startswith("haiku (home,seat,x11):")
+    assert "moca-ping.timer" in out and "update-doxy" not in out
+    assert [ln.split()[:4] for ln in out.splitlines() if ln.startswith("arbtt")] == [
+        ["arbtt", "arbtt.service", "session", "restart"]
+    ]
+    assert "foreign (not managed): ssh-tun-*, web-ui-*, messnet.service" in out
+
+
+def test_show_other_host(example):
+    out = run("show", "hierocles").output
+    assert "update-doxy.timer" in out and "arbtt" in out and "grasp-server" in out
+
+
+def test_show_override(example):
+    example.write_text(example.read_text() + '\n[overrides.haiku.backup]\ndropin = "[Timer]\\n"\n')
+    assert "backup.timer+" in run("show").output
+
+
+def test_show_unknown_host(example):
+    assert "unknown host 'nope'" in run("show", "nope", code=1).output
+
+
+def test_config_option(example, tmp_path, monkeypatch):
+    monkeypatch.delenv("DEE_CONFIG")
+    alt = tmp_path / "alt.toml"
+    alt.write_text('[hosts.solo]\ntags = ["t"]\n')
+    assert "solo" in run("--config", str(alt), "--host", "solo", "show").output
+
+
+def test_bad_config(tmp_path):
+    (tmp_path / "config.toml").write_text('[units.x]\non = "*"\nkeep = "no"\n')
+    r = run("show", code=1)
+    assert "keep must be one of" in r.output
+
+
+def test_missing_config():
+    assert "no such file" in run("hosts", code=1).output

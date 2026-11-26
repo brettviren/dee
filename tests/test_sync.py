@@ -1,0 +1,366 @@
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from dee import config, sync
+from dee.cli import Ctx, cli
+from dee.systemd import SESSION_TARGET, UnitInfo, parse_show
+
+MANIFEST = """
+[hosts.haiku]
+tags = ["home", "x11"]
+[hosts.hal]
+tags = ["home"]
+
+[units.syncthing]
+on = "*"
+on_change = "restart"
+dropin = '''
+[Service]
+Environment=STNORESTART=1
+'''
+
+[units.sticky]
+unit = "emacs@sticky.service"
+on = "x11"
+keep = "session"
+on_change = "defer"
+
+[units.backup]
+unit = "backup.timer"
+on = "home"
+
+[units.tool]
+on = "haiku"
+keep = "manual"
+
+[overrides.haiku.backup]
+dropin = '''
+[Timer]
+OnCalendar=04:13
+'''
+"""
+
+
+class FakeSystemctl:
+    """Just enough of systemctl --user: unit states, `cat` text, and a call log."""
+
+    local = True
+    runner = None
+
+    def __init__(self, units=(), running=(), session=False):
+        self.units = {u: UnitInfo(u, "loaded") for u in units}
+        for u in running:
+            self.units[u].active, self.units[u].sub = "active", "running"
+        self.units[SESSION_TARGET] = UnitInfo(SESSION_TARGET, "loaded", "active" if session else "inactive")
+        self.text = {u: f"# {u}\n" for u in units}
+        self.calls = []
+
+    def run(self, *args, check=True):
+        self.calls.append(args)
+        verb, names = args[0], [a for a in args[1:] if not a.startswith("-")]
+        if verb == "daemon-reload":  # load the unit files dee wrote
+            for f in root().glob("*.*"):
+                if f.is_file() and f.name not in self.units:
+                    self.units[f.name] = UnitInfo(f.name, "loaded")
+        for n in names:
+            if n not in self.units:
+                return subprocess.CompletedProcess(args, 5, "", f"Unit {n} not found.")
+            if verb in ("start", "restart") or (verb == "try-restart" and self.units[n].running):
+                self.units[n].active, self.units[n].sub = "active", "running"
+                self.units[n].since = time.time()
+            elif verb == "stop":
+                self.units[n].active, self.units[n].sub = "inactive", "dead"
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def show(self, units):
+        return {u: self.units.get(u, UnitInfo(u)) for u in units}
+
+    def cat(self, unit):
+        return self.text.get(unit, "")
+
+    def list_units(self, patterns):
+        return {}
+
+    def verbs(self):
+        return [c[0] for c in self.calls]
+
+
+ALL = ["syncthing.service", "emacs@sticky.service", "backup.timer", "tool.service"]
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(MANIFEST)
+    return config.load(p)
+
+
+def root() -> Path:
+    from dee.systemd import unit_dir
+
+    return unit_dir()
+
+
+def do_sync(cfg, fake, host="haiku", **kw):
+    state = sync.State.load()
+    p = sync.plan(cfg, cfg.host(host), fake, state)
+    return p, sync.execute(cfg, p, fake, state, **kw)
+
+
+def test_generate(cfg):
+    files = sync.generate(cfg, cfg.host("haiku"))
+    assert all(t.startswith(sync.MARK) for t in files.values())
+    assert "Wants=dee-sync.path\nWants=syncthing.service\nWants=backup.timer\n" in files["dee-always.target"]
+    assert "tool.service" not in files["dee-always.target"]  # manual
+    assert "Wants=emacs@sticky.service" in files["dee-session.target"]
+    assert "Wants=dee-always.target" in files["default.target.d/50-dee.conf"]
+    assert "Wants=dee-session.target" in files["graphical-session.target.d/50-dee.conf"]
+    assert "PartOf=graphical-session.target" in files["emacs@sticky.service.d/50-dee.conf"]
+    assert "STNORESTART" in files["syncthing.service.d/50-dee.conf"]
+    assert "04:13" in files["backup.timer.d/60-dee-host.conf"]
+    hal = sync.generate(cfg, cfg.host("hal"))
+    assert "backup.timer.d/60-dee-host.conf" not in hal and "emacs@sticky.service" not in hal[sync.SESSION]
+
+
+def test_first_sync_then_noop(cfg):
+    fake = FakeSystemctl(ALL)
+    p, out = do_sync(cfg, fake)
+    assert not out.errors
+    assert sorted(p.start) == ["backup.timer", "dee-sync.path", "syncthing.service"]  # no session; tool is manual
+    assert "enable" not in fake.verbs()
+    assert (root() / "dee-always.target").is_file()
+    assert fake.verbs().index("daemon-reload") < fake.verbs().index("start")
+    again = sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load())
+    assert again.empty, again.lines()
+
+
+def test_session_units_start_with_session(cfg):
+    fake = FakeSystemctl(ALL, session=True)
+    p, _ = do_sync(cfg, fake)
+    assert "emacs@sticky.service" in p.start
+
+
+def test_adopt_running(cfg):
+    fake = FakeSystemctl(ALL, running=["syncthing.service"])
+    p, _ = do_sync(cfg, fake)
+    assert p.adopt == ["syncthing.service"] and "syncthing.service" not in p.start
+    assert not p.changed  # first sight is not a change, however it was started
+
+
+def test_failed_not_restarted(cfg):
+    fake = FakeSystemctl(ALL)
+    fake.units["backup.timer"].active = "failed"
+    p, _ = do_sync(cfg, fake)
+    assert "backup.timer" not in p.start
+
+
+def test_missing_unit(cfg):
+    fake = FakeSystemctl([u for u in ALL if u != "backup.timer"])
+    p, _ = do_sync(cfg, fake)
+    assert "backup.timer" in p.missing and "backup.timer" not in p.start
+    assert any("backup.timer: no such unit" in ln for ln in p.lines())
+
+
+def test_deselected_is_stopped_before_files_go(cfg, tmp_path):
+    fake = FakeSystemctl(ALL)
+    do_sync(cfg, fake)
+    assert (root() / "syncthing.service.d/50-dee.conf").exists()
+    text = MANIFEST.replace('[units.syncthing]\non = "*"', '[units.syncthing]\non = "hal"')
+    cfg2 = config.parse(text, tmp_path / "config.toml")
+    fake.calls.clear()
+    p, out = do_sync(cfg2, fake)
+    assert p.stop == ["syncthing.service"] and "syncthing.service" in p.forget
+    assert fake.calls[0] == ("stop", "--", "syncthing.service")
+    assert not (root() / "syncthing.service.d").exists()
+    assert "syncthing.service" not in sync.State.load().units
+
+
+def test_unrelated_files_left_alone(cfg):
+    mine = root() / "ssh-tun-x.service"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("# Generated by ssh-tun\n")
+    do_sync(cfg, FakeSystemctl(ALL))
+    assert mine.read_text() == "# Generated by ssh-tun\n"
+
+
+def test_on_change_restart_and_defer(cfg):
+    fake = FakeSystemctl(ALL, running=ALL[:2], session=True)
+    do_sync(cfg, fake)
+    fake.text["syncthing.service"] += "ExecStart=/new\n"
+    fake.text["emacs@sticky.service"] += "ExecStart=/new\n"
+    fake.calls.clear()
+    p, out = do_sync(cfg, fake)
+    assert p.changed == {"syncthing.service": "restart", "emacs@sticky.service": "defer"}
+    assert ("try-restart", "--", "syncthing.service") in fake.calls
+    assert ("try-restart", "--", "emacs@sticky.service") not in fake.calls
+    state = sync.State.load()
+    assert state.units["emacs@sticky.service"].pending and not state.units["syncthing.service"].pending
+    assert sync.plan(cfg, cfg.host("haiku"), fake, state).changed == {"emacs@sticky.service": "defer"}
+    out = sync.apply_pending(fake, state, ["sticky"])
+    assert out.done == ["restart emacs@sticky.service"]
+    assert sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).empty
+
+
+def test_dropin_edit_counts_as_change(cfg, tmp_path):
+    fake = FakeSystemctl(ALL, running=["syncthing.service"])
+    do_sync(cfg, fake)
+    cfg2 = config.parse(MANIFEST.replace("STNORESTART=1", "STNORESTART=0"), tmp_path / "config.toml")
+    p = sync.plan(cfg2, cfg2.host("haiku"), fake, sync.State.load())
+    assert p.changed == {"syncthing.service": "restart"} and p.need_reload
+
+
+def test_watch_file(tmp_path, monkeypatch):
+    watched = tmp_path / "app.toml"
+    watched.write_text("a = 1\n")
+    text = f'[hosts.haiku]\n[units.app]\non = "*"\non_change = "reload"\nwatch = ["{watched}"]\n'
+    cfg = config.parse(text, tmp_path / "config.toml")
+    fake = FakeSystemctl(["app.service"], running=["app.service"])
+    do_sync(cfg, fake)
+    assert sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).empty
+    watched.write_text("a = 2\n")
+    p, _ = do_sync(cfg, fake)
+    assert p.changed == {"app.service": "reload"} and ("reload", "--", "app.service") in fake.calls
+
+
+def test_parse_show():
+    text = "Id=a.service\nLoadState=loaded\nActiveState=active\nSubState=running\n\nId=b.timer\nLoadState=not-found\n"
+    info = parse_show(text, ["a.service", "b.timer", "c.service"])
+    assert info["a.service"].running and not info["b.timer"].loaded and info["c.service"].load == "not-found"
+
+
+# ---- CLI -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cli_fake(cfg, monkeypatch):
+    fake = FakeSystemctl(ALL)
+    monkeypatch.setenv("DEE_CONFIG", str(cfg.path))
+    monkeypatch.setattr(Ctx, "systemctl", lambda self: fake)
+    return fake
+
+
+def invoke(*args, code=0):
+    r = CliRunner().invoke(cli, list(args))
+    assert r.exit_code == code, r.output
+    return r.output
+
+
+def test_cli_diff_sync_status(cli_fake):
+    assert "start syncthing.service" in invoke("diff", code=1)
+    assert "start backup.timer" in invoke("sync", "--dry-run")
+    assert not (root() / "dee-always.target").exists()
+    assert "start syncthing.service" in invoke("sync")
+    assert "up to date" in invoke("diff")
+    assert invoke("sync") == ""
+    out = invoke("status")
+    assert "graphical session inactive" in out
+    assert any(ln.split()[:4] == ["syncthing", "syncthing.service", "always", "active/running"]
+               for ln in out.splitlines())  # fmt: skip
+    assert "nothing pending" in invoke("apply", "--pending")
+
+
+def test_cli_refuses_undeclared_host(cli_fake):
+    assert "is not in" in invoke("--host", "elsewhere", "sync", code=1)
+
+
+# ---- dee-sync.path, hooks, install -------------------------------------------------------
+
+
+def test_sync_units(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    watched = tmp_path / ".config" / "app.toml"
+    text = MANIFEST + f'[units.app]\non = "haiku"\nwatch = ["{watched}", "%h/x.toml"]\n'
+    cfg = config.parse(text, tmp_path / ".config" / "dee" / "config.toml")
+    files = sync.generate(cfg, cfg.host("haiku"), argv=[str(tmp_path / ".local/bin/dee")])
+    path, svc = files[sync.SYNC_PATH], files[sync.SYNC_SERVICE]
+    assert "PathChanged=%h/.config/dee/config.toml\n" in path
+    assert "PathModified=%h/.config/systemd/user\n" in path
+    assert "PathChanged=%h/.config/app.toml\n" in path and "PathChanged=%h/x.toml\n" in path
+    assert "ExecStart=%h/.local/bin/dee --config %h/.config/dee/config.toml -l info sync\n" in svc
+    assert "Type=oneshot" in svc
+
+
+def test_exec_line_escapes():
+    assert sync.exec_line(["/a b/dee", "50%", "$X"]) == "'/a b/dee' 50%% '$$X'"
+
+
+def test_install_hooks(tmp_path):
+    repo = tmp_path / "dots.git"
+    (repo / "hooks").mkdir(parents=True)
+    theirs = repo / "hooks" / "post-checkout"
+    theirs.write_text("#!/bin/sh\necho mine\n")
+    out = sync.install_hooks([repo])
+    assert [ln.rsplit("/", 1)[1] for ln in out.done] == ["post-merge", "post-rewrite"]
+    assert "isn't dee's" in out.errors[0] and theirs.read_text() == "#!/bin/sh\necho mine\n"
+    hook = repo / "hooks" / "post-merge"
+    assert hook.stat().st_mode & 0o111 and "start --no-block dee-sync.service" in hook.read_text()
+    assert sync.install_hooks([repo]).done == []  # idempotent
+
+
+def test_cli_install(cli_fake, tmp_path, monkeypatch):
+    repo = tmp_path / "repo.d" / "dots.git"
+    repo.mkdir(parents=True)
+    monkeypatch.setenv("VCSH_REPO_D", str(repo.parent))
+    out = invoke("install")
+    assert "hook " in out and "start dee-sync.path" in out
+    assert (repo / "hooks" / "post-merge").exists()
+    assert invoke("install") == ""
+
+
+def test_deferred_change_applied_by_any_restart(cfg):
+    fake = FakeSystemctl(ALL, running=ALL[:2], session=True)
+    do_sync(cfg, fake)
+    fake.text["emacs@sticky.service"] += "ExecStart=/new\n"
+    do_sync(cfg, fake)
+    assert sync.State.load().units["emacs@sticky.service"].pending
+    fake.units["emacs@sticky.service"].since = time.time() + 1  # e.g. logout and login again
+    p, _ = do_sync(cfg, fake)
+    assert p.applied == ["emacs@sticky.service"] and not p.changed
+    assert not sync.State.load().units["emacs@sticky.service"].pending
+
+
+def test_apply_pending_skips_restarted(cfg):
+    fake = FakeSystemctl(ALL, running=ALL[:2], session=True)
+    do_sync(cfg, fake)
+    fake.text["emacs@sticky.service"] += "x\n"
+    do_sync(cfg, fake)
+    fake.units["emacs@sticky.service"].since = time.time() + 1
+    fake.calls.clear()
+    out = sync.apply_pending(fake, sync.State.load(), [])
+    assert "nothing to do" in out.done[0] and not any(c[0] == "try-restart" for c in fake.calls)
+
+
+def test_session_target_wants_pending_service(cfg):
+    files = sync.generate(cfg, cfg.host("haiku"), argv=["/bin/dee"])
+    assert f"Wants={sync.PENDING_SERVICE}" in files[sync.SESSION]
+    assert "apply --pending" in files[sync.PENDING_SERVICE]
+
+
+def test_show_timestamps_and_binary_newer(tmp_path):
+    exe = tmp_path / "prog"
+    exe.write_text("")
+    os.utime(exe, (2000, 2000))
+    text = f"Id=a.service\nLoadState=loaded\nActiveState=active\nActiveEnterTimestamp=@1000\n" \
+           f"ExecStart={{ path={exe} ; argv[]={exe} --x ; ignore_errors=no }}\n"  # fmt: skip
+    i = parse_show(text, ["a.service"])["a.service"]
+    assert i.since == 1000 and i.exec_path == str(exe) and i.binary_newer
+    os.utime(exe, (500, 500))
+    assert not i.binary_newer
+
+
+def test_vcsh_repos_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("VCSH_REPO_D", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "vcsh" / "repo.d" / "dots.git").mkdir(parents=True)
+    assert sync.vcsh_repos() == [tmp_path / "vcsh" / "repo.d" / "dots.git"]
+
+
+def test_cli_install_warns_without_repos(cli_fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("VCSH_REPO_D", str(tmp_path / "nowhere"))
+    r = CliRunner().invoke(cli, ["install", "--no-sync"])
+    assert r.exit_code == 0 and "no vcsh repos found" in r.output
