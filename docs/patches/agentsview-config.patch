@@ -1,0 +1,25 @@
+# Apply with: cd ~ && patch -p1 < /srv/bv/dev/dee/docs/patches/agentsview-config.patch
+# then: vcsh dots commit -m "agentsview: claude_project_dirs for every account" .agentsview/config.toml
+#
+# agentsview 0.32 ignores [agents.claude] dirs (so wcgpu0's ~/dune/.claude/projects
+# was never indexed).  It reads a top-level claude_project_dirs, absolute paths only
+# (no ~), warning about and skipping those that don't exist, and the list replaces
+# the default ~/.claude/projects.  Listing both accounts' dirs keeps the shared file
+# right on bv and bviren hosts.
+--- a/.agentsview/config.toml
+--- a/.agentsview/config.toml	2026-11-26 16:07:33.500831408 -0500
++++ b/.agentsview/config.toml	2026-11-26 16:07:33.512831429 -0500
+@@ -3,5 +3,10 @@
+ 
+-[agents]
+-  [agents.claude]
+-    dirs = ["/home/bviren/.claude/projects", "/home/bviren/dune/.claude/projects"]
++# Claude Code session dirs, for every account this file is shared with (vcsh
++# dots).  Absolute paths: agentsview expands no ~ and skips (with a warning)
++# those that don't exist here.  This list replaces the default ~/.claude/projects.
++claude_project_dirs = [
++  "/home/bv/.claude/projects",
++  "/home/bviren/.claude/projects",
++  "/home/bviren/dune/.claude/projects",
++]
+ 
