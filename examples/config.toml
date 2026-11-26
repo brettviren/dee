@@ -64,18 +64,30 @@ unit = "emacs@org-mcp.service"
 on = "*"
 keep = "always"
 on_change = "defer"                 # never restart a running editor under me
+dropin = '''
+[Service]
+Environment="EMACS_ARGS=--modules orgmcp"
+'''
 
 [units.emacs-sticky]
 unit = "emacs@sticky.service"
 on = "seat"
 keep = "session"
 on_change = "defer"
+dropin = '''
+[Service]
+Environment="EMACS_ARGS=--init-directory=%h/.config/emacs/sticky"
+'''
 
 [units.emacs-atomic-chrome]
 unit = "emacs@atomic-chrome.service"
 on = "seat"
 keep = "session"
 on_change = "defer"
+dropin = '''
+[Service]
+Environment="EMACS_ARGS=--config atomic-chrome"
+'''
 
 [units.promnesia]
 on = "seat"

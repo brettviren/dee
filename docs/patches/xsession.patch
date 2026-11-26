@@ -1,0 +1,19 @@
+--- a/.xsession
++++ b/.xsession
+@@ -32,6 +32,15 @@
+ export WINDOW_MANAGER=$(which herbstluftwm)
++
++# Let systemd user units see this display, and start the session units
++# (x11-session.target -> graphical-session.target -> dee-session.target).
++systemctl --user import-environment DISPLAY XAUTHORITY
++dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null
++systemctl --user start x11-session.target
++
+ if [ -z "$WINDOW_MANAGER" ] ; then
+     xterm
+ else
+     $WINDOW_MANAGER
+ fi
++
++systemctl --user stop x11-session.target
++systemctl --user unset-environment DISPLAY XAUTHORITY
