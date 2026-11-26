@@ -54,6 +54,10 @@ on = "*"
 keep = "always"
 on_change = "restart"
 dropin = '''
+[Unit]
+# only where syncthing is set up; never mint a new device
+ConditionPathExists=%h/.config/syncthing/config.xml
+
 [Service]
 ExecStart=
 ExecStart=/usr/bin/syncthing serve --no-browser --no-restart --gui-address=unix://%h/.config/syncthing/gui.sock
