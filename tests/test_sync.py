@@ -451,3 +451,14 @@ def test_unit_file_exists_template(tmp_path):
     (tmp_path / "emacs@.service").write_text("")
     assert unit_file_exists("emacs@sticky.service", [tmp_path])
     assert not unit_file_exists("other.service", [tmp_path])
+
+
+def test_dee_argv_prefers_running_script(tmp_path, monkeypatch):
+    script = tmp_path / "bin" / "dee"
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\n")
+    monkeypatch.setattr("sys.argv", [str(script), "sync"])
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert sync.dee_argv() == [str(script)]
+    monkeypatch.setattr("sys.argv", ["/usr/lib/python3/runpy.py"])
+    assert sync.dee_argv()[1:] == ["-m", "dee"]

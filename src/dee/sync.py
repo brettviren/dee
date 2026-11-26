@@ -125,7 +125,15 @@ def header(cfg_path: Path) -> str:
 
 
 def dee_argv() -> list[str]:
-    """How a unit runs dee: the `dee` on PATH (uv tool's ~/.local/bin/dee), else this Python."""
+    """How a unit runs dee: the `dee` script running now, else the one on PATH, else this Python.
+
+    Starting from the running script keeps the answer the same whether dee was
+    started from a shell or by dee-sync.service, whose PATH may lack
+    ~/.local/bin; otherwise each would rewrite the units the other wrote.
+    """
+    me = Path(sys.argv[0])
+    if me.name == "dee" and me.is_file():
+        return [str(me.absolute())]
     exe = shutil.which("dee")
     return [exe] if exe else [sys.executable, "-m", "dee"]
 
