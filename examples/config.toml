@@ -127,6 +127,10 @@ on = "home"
 unit = "vcsh-fetch.timer"
 on = "*"
 
+[units.buku-grasp-sync]
+unit = "buku-grasp-sync.timer"
+on = "hokum"
+
 [units.moca-ping]
 unit = "moca-ping.timer"
 on = "haiku"
