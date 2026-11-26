@@ -44,6 +44,27 @@ class Ran(Protocol):
     stderr: str
 
 
+def search_path() -> list[Path]:
+    """The user unit directories systemd reads (systemd.unit(5)), highest priority first."""
+    home = Path.home()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    dirs = [config / "systemd" / "user", Path("/etc/systemd/user")]
+    if runtime:
+        dirs.append(Path(runtime) / "systemd" / "user")
+    dirs += [unit_dir(), Path("/usr/local/lib/systemd/user"), Path("/usr/lib/systemd/user")]
+    return dirs
+
+
+def unit_file_exists(name: str, dirs: list[Path] | None = None) -> bool:
+    """Whether a file for ``name`` (or its template, for foo@bar.service) is on disk."""
+    names = [name]
+    if "@" in name:
+        prefix, _, rest = name.partition("@")
+        names.append(f"{prefix}@.{rest.rpartition('.')[2]}")
+    return any((d / n).exists() for d in (dirs or search_path()) for n in names)
+
+
 @dataclass
 class UnitInfo:
     id: str

@@ -420,3 +420,34 @@ def test_mask_blocked_by_real_file(tmp_path):
     p = sync.plan(cfg, cfg.host("haiku"), FakeSystemctl(["gpg-agent-ssh.socket"]), sync.State.load())
     assert p.blocked == ["gpg-agent-ssh.socket"] and not p.mask
     assert any("real file" in ln for ln in p.lines())
+
+
+def test_unseen_unit_file_triggers_reload_and_start(cfg, monkeypatch, tmp_path):
+    vcsh_dir = tmp_path / "vcsh-units"
+    vcsh_dir.mkdir()
+    monkeypatch.setattr(sync, "unit_file_exists", lambda name: (vcsh_dir / name).exists())
+    fake = FakeSystemctl([u for u in ALL if u != "backup.timer"])
+    do_sync(cfg, fake)
+    assert sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).missing == ["backup.timer"]
+    (vcsh_dir / "backup.timer").write_text("[Timer]\n")  # vcsh pulls it in; systemd still says not-found
+    p = sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load())
+    assert p.unseen == ["backup.timer"] and p.need_reload and "backup.timer" in p.start and not p.missing
+    assert "systemd hasn't seen backup.timer yet" in "\n".join(p.lines())
+    orig = fake.run
+
+    def run(*args, check=True):  # the reload is what makes systemd find it
+        if args[0] == "daemon-reload":
+            fake.units["backup.timer"] = sync.UnitInfo("backup.timer", "loaded")
+        return orig(*args, check=check)
+
+    fake.run = run
+    sync.execute(cfg, p, fake, sync.State.load())
+    assert fake.units["backup.timer"].running
+
+
+def test_unit_file_exists_template(tmp_path):
+    from dee.systemd import unit_file_exists
+
+    (tmp_path / "emacs@.service").write_text("")
+    assert unit_file_exists("emacs@sticky.service", [tmp_path])
+    assert not unit_file_exists("other.service", [tmp_path])

@@ -8,9 +8,10 @@ EXAMPLE = Path(__file__).parent.parent / "examples" / "config.toml"
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     """Keep every test away from the real manifest, hostname, messnet and mail."""
-    from dee import notify
+    from dee import notify, systemd
 
     monkeypatch.setattr(notify, "find", lambda exe: None)
+    monkeypatch.setattr(systemd, "search_path", lambda: [tmp_path / "units"])
     monkeypatch.setenv("DEE_CONFIG", str(tmp_path / "config.toml"))
     monkeypatch.setenv("DEE_HOST", "haiku")
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)

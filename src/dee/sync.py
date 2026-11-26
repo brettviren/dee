@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dee.config import Host, Manifest
-from dee.systemd import SESSION_TARGET, Systemctl, UnitInfo, unit_dir
+from dee.systemd import SESSION_TARGET, Systemctl, UnitInfo, unit_dir, unit_file_exists
 from dee.units import Unit
 
 log = logging.getLogger(__name__)
@@ -271,6 +271,7 @@ class Plan:
     unmask: list[str] = field(default_factory=list)  # remove dee's mask
     halt: list[str] = field(default_factory=list)  # masked but still running
     blocked: list[str] = field(default_factory=list)  # can't mask: a real file is in the way
+    unseen: list[str] = field(default_factory=list)  # not loaded, but a unit file is on disk: reload
     missing: list[str] = field(default_factory=list)  # selected but systemd has no such unit
     need_reload: bool = False
     session_active: bool = False
@@ -288,7 +289,8 @@ class Plan:
         out += [f"mask {u}" for u in self.mask]
         out += [f"unmask {u}" for u in self.unmask]
         if self.need_reload:
-            out.append("daemon-reload")
+            why = f" (systemd hasn't seen {', '.join(self.unseen)} yet)" if self.unseen else ""
+            out.append(f"daemon-reload{why}")
         out += [f"stop {u} (no longer selected)" for u in self.stop]
         out += [f"stop {u} (masked)" for u in self.halt]
         out += [f"forget {u}" for u in self.forget if u not in self.stop]
@@ -346,7 +348,13 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
     for name, u in units.items():
         i = info[name]
         if i.load == "not-found":
-            p.missing.append(name)
+            # systemd remembers a failed lookup until the next daemon-reload, so a
+            # unit file added since (by vcsh) stays not-found until we reload.
+            if unit_file_exists(name):
+                p.unseen.append(name)
+                p.need_reload = True
+            else:
+                p.missing.append(name)
         rec = state.units.get(name)
         if rec is None and i.running:
             p.adopt.append(name)

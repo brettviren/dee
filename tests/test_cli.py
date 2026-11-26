@@ -30,7 +30,7 @@ def test_hosts_undeclared(example):
 def test_show_this_host(example):
     out = run("show").output
     assert out.startswith("haiku (home,seat,x11):")
-    assert "moca-ping.timer" in out and "update-doxy" not in out
+    assert "arbtt.service" in out and "update-doxy" not in out
     assert [ln.split()[:4] for ln in out.splitlines() if ln.startswith("arbtt")] == [
         ["arbtt", "arbtt.service", "session", "restart"]
     ]

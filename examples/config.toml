@@ -131,10 +131,6 @@ on = "*"
 unit = "buku-grasp-sync.timer"
 on = "hokum"
 
-[units.moca-ping]
-unit = "moca-ping.timer"
-on = "haiku"
-
 [units.update-doxy]
 unit = "update-doxy.timer"
 on = "hierocles"

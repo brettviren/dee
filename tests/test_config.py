@@ -32,7 +32,7 @@ def test_example(example):
     assert where("arbtt") == {"haiku", "heather", "hierocles"}
     assert where("grasp-server") == {"hokum", "haiku", "heather", "hierocles"}
     assert where("syncthing") == set(cfg.hosts) == where("vcsh-fetch")
-    assert where("moca-ping") == {"haiku"} and where("update-doxy") == {"hierocles"}
+    assert where("buku-grasp-sync") == {"hokum"} and where("update-doxy") == {"hierocles"}
     assert "llama-cpp-embedding" not in spec.units
     assert spec.units["arbtt"].keep == "session" and spec.units["syncthing"].keep == "always"
     assert spec.units["backup"].unit == "backup.timer" and spec.units["promnesia"].unit == "promnesia.service"
