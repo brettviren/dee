@@ -42,6 +42,10 @@ class HostStatus:
 
 
 def note(i: UnitInfo, rec, check_binary: bool) -> str:
+    if i.load == "masked":
+        return "masked"
+    if rec and rec.keep == "masked":
+        return "not masked yet"
     if i.load == "not-found":
         return "missing"
     if rec and rec.pending:

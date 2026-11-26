@@ -39,8 +39,10 @@ def test_example(example):
     assert "ExecStart=" in spec.units["syncthing"].dropin
     assert spec.is_foreign("ssh-tun-pg.haiku.service") and spec.is_foreign("messnet.service")
     assert not spec.is_foreign("syncthing.service")
-    names = [u.name for u in spec.for_host(cfg.host("hal"))]
+    names = [u.name for u in spec.for_host(cfg.host("hal")) if u.keep != "masked"]
     assert names == ["syncthing", "emacs-org-mcp", "recoll-index", "backup", "vcsh-fetch"]
+    masked = {u.unit for u in spec.for_host(cfg.host("hal")) if u.keep == "masked"}
+    assert masked == {"ssh-agent.socket", "gcr-ssh-agent.socket", "gcr-ssh-agent.service", "gpg-agent-ssh.socket"}
 
 
 def test_undeclared_host():

@@ -1,0 +1,9 @@
+--- a/.xsessionrc
++++ b/.xsessionrc
+@@ -1 +1,6 @@
+ PATH=$PATH:$HOME/scripts:$HOME/bin:$HOME/.local/bin:$HOME/sync/bin:/usr/local/bin
++# The session's one ssh agent is ssh-agent-x11.service (x11-session.target,
++# started from ~/.xsession).  Setting SSH_AUTH_SOCK here, before Xsession's
++# use-ssh-agent step, also stops Xsession wrapping the session in a second
++# ssh-agent.  gpg-agent is for gpg only (its ssh socket is masked by dee).
++export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket"

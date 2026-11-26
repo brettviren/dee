@@ -152,5 +152,30 @@ on = "hierocles"
 # ssh-tun, web-ui and messnet generate their own units; dee reports on them
 # but never writes, starts or stops them.
 
+# ---- ssh agents ---------------------------------------------------------------
+# One ssh agent, ssh-agent-x11.service, and only in the X11 session
+# (x11-session.target starts it).  These are enabled system-wide in
+# /etc/systemd/user, so a user can only mask them.  gpg-agent stays for gpg.
+
+[units.no-ssh-agent-socket]
+unit = "ssh-agent.socket"
+on = "*"
+keep = "masked"
+
+[units.no-gcr-ssh-agent-socket]
+unit = "gcr-ssh-agent.socket"
+on = "*"
+keep = "masked"
+
+[units.no-gcr-ssh-agent]
+unit = "gcr-ssh-agent.service"
+on = "*"
+keep = "masked"
+
+[units.no-gpg-agent-ssh]
+unit = "gpg-agent-ssh.socket"
+on = "*"
+keep = "masked"
+
 [foreign]
 units = ["ssh-tun-*", "web-ui-*", "messnet.service"]

@@ -10,6 +10,9 @@ What dee writes, all under :func:`dee.systemd.unit_dir` and all carrying
 - ``UNIT.d/50-dee.conf``: the unit's host-neutral ``dropin``, plus
   ``PartOf=``/``After=graphical-session.target`` for session units.
 - ``UNIT.d/60-dee-host.conf``: the ``[overrides.HOST.UNIT]`` drop-in.
+- ``UNIT`` -> /dev/null for ``keep = "masked"``: it outranks /usr/lib, and
+  masks units enabled system-wide in /etc/systemd/user, which a user can't
+  disable.  dee removes only masks its state says it made.
 
 dee never runs ``systemctl enable``: that writes symlinks into
 ``~/.config/systemd/user``, which vcsh shares between hosts.  Membership in
@@ -182,6 +185,8 @@ def generate(cfg: Manifest, host: Host, argv: list[str] | None = None) -> dict[s
     }
     notify = cfg.units.notify.on_failure
     for u in units:
+        if u.keep == "masked":
+            continue
         unit_lines = []
         if u.keep == "session":
             unit_lines += [f"PartOf={SESSION_TARGET}", f"After={SESSION_TARGET}"]
@@ -262,6 +267,10 @@ class Plan:
     adopt: list[str] = field(default_factory=list)  # newly managed, already running
     changed: dict[str, str] = field(default_factory=dict)  # unit -> on_change policy
     applied: list[str] = field(default_factory=list)  # deferred, but (re)started since
+    mask: list[str] = field(default_factory=list)  # write UNIT -> /dev/null
+    unmask: list[str] = field(default_factory=list)  # remove dee's mask
+    halt: list[str] = field(default_factory=list)  # masked but still running
+    blocked: list[str] = field(default_factory=list)  # can't mask: a real file is in the way
     missing: list[str] = field(default_factory=list)  # selected but systemd has no such unit
     need_reload: bool = False
     session_active: bool = False
@@ -270,20 +279,25 @@ class Plan:
     @property
     def empty(self) -> bool:
         return not (self.write or self.remove or self.stop or self.forget or self.start or self.adopt
-                    or self.changed or self.applied or self.need_reload)  # fmt: skip
+                    or self.changed or self.applied or self.mask or self.unmask or self.halt
+                    or self.need_reload)  # fmt: skip
 
     def lines(self) -> list[str]:
         out = [f"{'write' if p not in self.existing else 'update'} {self.root / p}" for p in sorted(self.write)]
         out += [f"remove {self.root / p}" for p in self.remove]
+        out += [f"mask {u}" for u in self.mask]
+        out += [f"unmask {u}" for u in self.unmask]
         if self.need_reload:
             out.append("daemon-reload")
         out += [f"stop {u} (no longer selected)" for u in self.stop]
+        out += [f"stop {u} (masked)" for u in self.halt]
         out += [f"forget {u}" for u in self.forget if u not in self.stop]
         out += [f"adopt {u} (already running)" for u in self.adopt]
         out += [f"{verb(p)} {u} (changed)" for u, p in self.changed.items()]
         out += [f"clear pending {u} (restarted since)" for u in self.applied]
         out += [f"start {u}" for u in self.start]
         out += [f"warning: {u}: no such unit on this host (add its unit file, or deselect it)" for u in self.missing]
+        out += [f"warning: {self.root / u} is a real file, not dee's mask; not masking {u}" for u in self.blocked]
         return out
 
 
@@ -303,14 +317,29 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
 
     info: dict[str, UnitInfo] = sysctl.show([*units, *state.units, SESSION_TARGET, SYNC_PATH])
     p.session_active = info[SESSION_TARGET].running
-    p.need_reload = bool(p.write or p.remove) or any(info[u].need_reload for u in units)
+    masked = {name for name, u in units.items() if u.keep == "masked"}
+    for name in masked:
+        link = root / name
+        if is_mask(link):
+            pass
+        elif link.exists() or link.is_symlink():
+            p.blocked.append(name)
+        else:
+            p.mask.append(name)
+        if info[name].running:
+            p.halt.append(name)
+    for name, rec in state.units.items():
+        if rec.keep == "masked" and name not in masked and is_mask(root / name):
+            p.unmask.append(name)
+    units = {name: u for name, u in units.items() if name not in masked}
+    p.need_reload = bool(p.write or p.remove or p.mask or p.unmask) or any(info[u].need_reload for u in units)
     if not info[SYNC_PATH].running:
         p.start.append(SYNC_PATH)
 
-    for name in state.units:
-        if name not in units:
+    for name, rec in state.units.items():
+        if name not in units and name not in masked:
             p.forget.append(name)
-            if info[name].running:
+            if info[name].running and rec.keep != "masked":
                 p.stop.append(name)
 
     touched = {path.split(".d/")[0] for path in [*p.write, *p.remove] if ".d/" in path}
@@ -335,6 +364,10 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
         elif fresh or rec.pending:
             p.changed[name] = u.on_change
     return p
+
+
+def is_mask(path: Path) -> bool:
+    return path.is_symlink() and os.readlink(path) == os.devnull
 
 
 def restarted_since(i: UnitInfo, rec: Record) -> bool:
@@ -383,8 +416,19 @@ def execute(cfg: Manifest, p: Plan, sysctl: Systemctl, state: State, apply_defer
         if path.parent != p.root and path.parent.is_dir() and not any(path.parent.iterdir()):
             path.parent.rmdir()
 
+    for name in p.mask:
+        (p.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (p.root / name).symlink_to(os.devnull)
+        out.done.append(f"mask {name}")
+    for name in p.unmask:
+        (p.root / name).unlink()
+        out.done.append(f"unmask {name}")
+
     if p.need_reload:
         act("daemon-reload", "daemon-reload")
+
+    for name in p.halt:  # after masking, so socket activation can't bring it back
+        act(f"stop {name} (masked)", "stop", "--", name)
 
     for name in p.forget:
         state.units.pop(name, None)
@@ -416,7 +460,10 @@ def execute(cfg: Manifest, p: Plan, sysctl: Systemctl, state: State, apply_defer
         if rec is None:
             rec = state.units[name] = Record(u.name, u.keep)
         rec.name, rec.keep = u.name, u.keep
-        rec.digest = digest(sysctl, u)
+        rec.digest = "" if u.keep == "masked" else digest(sysctl, u)
+    for name in p.unmask:
+        if name not in units:
+            state.units.pop(name, None)
     state.save()
     return out
 

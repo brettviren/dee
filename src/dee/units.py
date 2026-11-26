@@ -3,7 +3,7 @@
 [units.syncthing]
 unit = "syncthing.service"      # default: <name>.service
 on = "*"                        # host selector (dee.select)
-keep = "always"                 # always | session | manual
+keep = "always"                 # always | session | manual | masked
 on_change = "restart"           # none | reload | restart | defer
 dropin = '''...'''              # host-neutral drop-in dee writes for it
 watch = ["%h/.config/foo.toml"] # files whose change triggers on_change
@@ -30,7 +30,7 @@ from dee.select import Selector
 
 SECTIONS = ("units", "overrides", "foreign", "notify")
 NOTIFY_KEYS = {"on_failure", "email"}
-KEEPS = ("always", "session", "manual")
+KEEPS = ("always", "session", "manual", "masked")
 ON_CHANGE = ("none", "reload", "restart", "defer")
 UNIT_KEYS = {"unit", "on", "keep", "on_change", "dropin", "watch"}
 UNIT_TYPES = ("service", "timer", "path", "socket", "target", "mount", "automount", "slice", "scope")

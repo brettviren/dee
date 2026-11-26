@@ -364,3 +364,59 @@ def test_cli_install_warns_without_repos(cli_fake, tmp_path, monkeypatch):
     monkeypatch.setenv("VCSH_REPO_D", str(tmp_path / "nowhere"))
     r = CliRunner().invoke(cli, ["install", "--no-sync"])
     assert r.exit_code == 0 and "no vcsh repos found" in r.output
+
+
+# ---- masking ----------------------------------------------------------------------------
+
+MASKING = """
+[hosts.haiku]
+[units.gpg-ssh]
+unit = "gpg-agent-ssh.socket"
+on = "*"
+keep = "masked"
+[units.syncthing]
+on = "*"
+"""
+
+
+def test_mask_then_noop_then_unmask(tmp_path):
+    cfg = config.parse(MASKING, tmp_path / "config.toml")
+    fake = FakeSystemctl(["gpg-agent-ssh.socket", "syncthing.service"], running=["gpg-agent-ssh.socket"])
+    files = sync.generate(cfg, cfg.host("haiku"), argv=["/bin/dee"])
+    assert "gpg-agent-ssh.socket" not in files[sync.ALWAYS] and not any("gpg-agent-ssh" in f for f in files)
+    p, out = do_sync(cfg, fake)
+    assert p.mask == ["gpg-agent-ssh.socket"] and p.halt == ["gpg-agent-ssh.socket"]
+    link = root() / "gpg-agent-ssh.socket"
+    assert link.is_symlink() and os.readlink(link) == os.devnull
+    verbs = fake.verbs()
+    assert verbs.index("daemon-reload") < fake.calls.index(("stop", "--", "gpg-agent-ssh.socket"))
+    assert "gpg-agent-ssh.socket" not in p.start
+    assert sync.State.load().units["gpg-agent-ssh.socket"].keep == "masked"
+    assert sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).empty
+    cfg2 = config.parse(MASKING.replace('keep = "masked"', 'keep = "manual"'), tmp_path / "config.toml")
+    fake.calls.clear()
+    p, _ = do_sync(cfg2, fake)
+    assert p.unmask == ["gpg-agent-ssh.socket"] and not link.is_symlink()
+    assert ("stop", "--", "gpg-agent-ssh.socket") not in fake.calls
+    assert sync.State.load().units["gpg-agent-ssh.socket"].keep == "manual"
+
+
+def test_mask_deselected_is_unmasked_and_forgotten(tmp_path):
+    cfg = config.parse(MASKING, tmp_path / "config.toml")
+    fake = FakeSystemctl(["gpg-agent-ssh.socket", "syncthing.service"])
+    do_sync(cfg, fake)
+    cfg2 = config.parse(MASKING.replace('on = "*"\nkeep', 'on = "nohost"\nkeep').replace(
+        "[hosts.haiku]", "[hosts.haiku]\n[hosts.nohost]"), tmp_path / "config.toml")
+    p, _ = do_sync(cfg2, fake)
+    assert p.unmask == ["gpg-agent-ssh.socket"] and "gpg-agent-ssh.socket" in p.forget and not p.stop
+    assert "gpg-agent-ssh.socket" not in sync.State.load().units
+
+
+def test_mask_blocked_by_real_file(tmp_path):
+    cfg = config.parse(MASKING, tmp_path / "config.toml")
+    real = root() / "gpg-agent-ssh.socket"
+    real.parent.mkdir(parents=True)
+    real.write_text("[Socket]\n")
+    p = sync.plan(cfg, cfg.host("haiku"), FakeSystemctl(["gpg-agent-ssh.socket"]), sync.State.load())
+    assert p.blocked == ["gpg-agent-ssh.socket"] and not p.mask
+    assert any("real file" in ln for ln in p.lines())
