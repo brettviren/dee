@@ -1,0 +1,27 @@
+#+title: Wrangling systemd
+
+Goals:
+
+- migrate my services and cron jobs from supervisord and cron to systemd.
+
+- accommodate the commonalities and variability of configuration over my accounts with centralized and general config files that I continue to manage and deploy with vcsh.
+
+- have my services and systemd react to changes in configuration files in ways that do not interrupt ongoing service provision. 
+
+- where needed, upgrade my various personal services to support these goals 
+
+- have most services run on account hosts regardless of my X11 or SSH account session status, have select services be contingent on session
+
+
+Some of the services:
+
+- ssh-tun (mine, has systemd integration)
+- web-ui (mine, starts sub-services internally)
+- messnet (mine)
+- agentsview (3rd party)
+- those maintained by supervisord as listed in  =~/scripts/supervisor.conf= 
+- crontabs managed by =manycron= as listed in =~/.config/manycron/config.toml=
+
+Some of my services may need improvements to support achieving the goals and providing those upgrades is in scope for this project.
+
+
