@@ -65,7 +65,7 @@ ExecStart=/usr/bin/syncthing serve --no-browser --no-restart --gui-address=unix:
 
 [units.emacs-org-mcp]
 unit = "emacs@org-mcp.service"
-on = "*"
+on = "!yobox"                       # yobox has no emacs init (no --modules)
 keep = "always"
 on_change = "defer"                 # never restart a running editor under me
 dropin = '''
