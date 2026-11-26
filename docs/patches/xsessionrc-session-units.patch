@@ -1,0 +1,19 @@
+# Apply with: cd ~ && patch -p1 < /srv/bv/dev/dee/docs/patches/xsessionrc-session-units.patch
+# then: vcsh dots commit -m 'xsessionrc: start the session units for every LightDM session' .xsessionrc
+# (~/.xsession's own import/start stays; starting an active target again is a no-op.)
+--- a/.xsessionrc	2026-11-26 17:45:02.819987884 -0500
++++ b/.xsessionrc	2026-11-26 17:45:02.823987891 -0500
+@@ -5,3 +5,13 @@
+ # ssh-agent.  gpg-agent is for gpg only (its ssh socket is masked by dee).
+ export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent.socket"
+ 
++
++# Start the session's systemd units (x11-session.target -> graphical-session
++# -> dee-session; ssh-agent-x11) here rather than only in ~/.xsession: every
++# LightDM session sources this, but a WM's own session (herbstluftwm.desktop)
++# never runs ~/.xsession.  x11-display.service stops the target when X goes.
++if [ -n "$DISPLAY" ]; then
++    systemctl --user import-environment DISPLAY XAUTHORITY
++    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null
++    systemctl --user start x11-session.target
++fi
