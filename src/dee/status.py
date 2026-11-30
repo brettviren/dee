@@ -79,6 +79,6 @@ def collect(cfg: Manifest, host: Host, sysctl: Systemctl, foreign: bool = True) 
         st.rows.append(Row(u.name, u.unit, u.keep, f"{i.active}/{i.sub}", why))
     selected = {u.unit for u in units}
     st.stale = [n for n in state.units if n not in selected]
-    if foreign and cfg.units.foreign:
-        st.foreign = sysctl.list_units(cfg.units.foreign)
+    if foreign and cfg.units.foreign_globs:
+        st.foreign = sysctl.list_units(cfg.units.foreign_globs)
     return st

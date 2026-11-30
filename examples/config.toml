@@ -184,3 +184,15 @@ keep = "masked"
 
 [foreign]
 units = ["ssh-tun-*", "web-ui-*", "messnet.service"]
+
+# A tool that installs its own units, per host (`myweb setup systemd --sync` bakes
+# this host's PATH into them, so they can't be shared by vcsh).  dee runs `start`
+# where `on` selects the host and a listed unit isn't active, and the `stop` it
+# recorded when the host stops being selected.  Both are `sh -c`, run from $HOME,
+# and must be safe to repeat.  `units` are the ones the tool leaves active: a
+# oneshot .service would look "down" after every run, so list the .timer.
+[foreign.myweb]
+on = "home"
+units = ["myweb-sync.timer"]
+start = "myweb setup systemd --sync && systemctl --user daemon-reload && systemctl --user start myweb-sync.timer"
+stop = "systemctl --user stop myweb-sync.timer"

@@ -156,6 +156,8 @@ def show_cmd(c: Ctx, host: str | None) -> None:
     _table(rows)
     if spec.foreign:
         click.echo(f"foreign (not managed): {', '.join(spec.foreign)}")
+    for t in spec.tools_for_host(h):
+        click.echo(f"foreign {t.name} (dee runs its commands): {', '.join(t.units)}")
 
 
 # ---- systemd -------------------------------------------------------------------------

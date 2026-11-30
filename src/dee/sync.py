@@ -18,6 +18,11 @@ dee never runs ``systemctl enable``: that writes symlinks into
 ``~/.config/systemd/user``, which vcsh shares between hosts.  Membership in
 the two targets is the enablement.
 
+A ``[foreign.NAME]`` tool sets up its own units.  Where it is selected and any
+of its units is not active, dee runs its ``start`` command (``sh -c``); where
+it stops being selected after dee ran it, dee runs the ``stop`` command it
+remembered.  Neither writes anything of dee's own.
+
 What dee remembers, in :func:`state_path`: the units it manages here, a digest
 of each one's effective definition (``systemctl cat`` plus its ``watch``
 files), and deferred changes.  A unit that drops out of the manifest is
@@ -36,6 +41,7 @@ import logging
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -45,7 +51,7 @@ from pathlib import Path
 
 from dee.config import Host, Manifest
 from dee.systemd import SESSION_TARGET, Systemctl, UnitInfo, unit_dir, unit_file_exists
-from dee.units import Unit
+from dee.units import Tool, Unit
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +89,7 @@ class Record:
 @dataclass
 class State:
     units: dict[str, Record] = field(default_factory=dict)  # by systemd unit name
+    tools: dict[str, str | None] = field(default_factory=dict)  # [foreign.NAME] dee started -> its stop command
 
     @classmethod
     def load(cls, path: Path | None = None) -> State:
@@ -103,15 +110,17 @@ class State:
             data = json.loads(text)
             known = set(Record.__dataclass_fields__)
             units = {u: Record(**{k: v for k, v in r.items() if k in known}) for u, r in data.get("units", {}).items()}
+            tools = {str(n): (r.get("stop") if isinstance(r, dict) else None) for n, r in data.get("tools", {}).items()}
         except (ValueError, TypeError, AttributeError) as e:
             log.warning("%s: unreadable (%s); starting from an empty state", where, e)
             return cls()
-        return cls(units)
+        return cls(units, tools)
 
     def save(self, path: Path | None = None) -> None:
         path = path or state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"version": STATE_VERSION, "units": {u: vars(r) for u, r in sorted(self.units.items())}}
+        data = {"version": STATE_VERSION, "units": {u: vars(r) for u, r in sorted(self.units.items())},
+                "tools": {n: {"stop": c} for n, c in sorted(self.tools.items())}}  # fmt: skip
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n")
         tmp.replace(path)
@@ -284,12 +293,17 @@ class Plan:
     need_reload: bool = False
     session_active: bool = False
     existing: set[str] = field(default_factory=set)  # dee files already in root
+    tool_start: dict[str, str] = field(default_factory=dict)  # [foreign.NAME] -> start command to run
+    tool_stop: dict[str, str] = field(default_factory=dict)  # no longer selected -> stop command to run
+    tool_forget: list[str] = field(default_factory=list)  # no longer selected (stopped, or nothing to run)
+    tool_adopt: dict[str, str | None] = field(default_factory=dict)  # selected and up, not yet remembered
 
     @property
     def empty(self) -> bool:
         return not (self.write or self.remove or self.stop or self.forget or self.start or self.adopt
                     or self.changed or self.applied or self.mask or self.unmask or self.halt
-                    or self.need_reload)  # fmt: skip
+                    or self.need_reload or self.tool_start or self.tool_stop or self.tool_forget
+                    or self.tool_adopt)  # fmt: skip
 
     def lines(self) -> list[str]:
         out = [f"{'write' if p not in self.existing else 'update'} {self.root / p}" for p in sorted(self.write)]
@@ -306,6 +320,8 @@ class Plan:
         out += [f"{verb(p)} {u} (changed)" for u, p in self.changed.items()]
         out += [f"clear pending {u} (restarted since)" for u in self.applied]
         out += [f"start {u}" for u in self.start]
+        out += [f"run `{c}` (starts foreign {n})" for n, c in self.tool_start.items()]
+        out += [f"run `{c}` (stops foreign {n}, no longer selected)" for n, c in self.tool_stop.items()]
         out += [f"warning: {u}: no such unit on this host (add its unit file, or deselect it)" for u in self.missing]
         out += [f"warning: {self.root / u} is a real file, not dee's mask; not masking {u}" for u in self.blocked]
         return out
@@ -325,7 +341,9 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
     p.write = {path: text for path, text in want.items() if have.get(path) != text}
     p.remove = sorted(set(have) - set(want))
 
-    info: dict[str, UnitInfo] = sysctl.show([*units, *state.units, SESSION_TARGET, SYNC_PATH])
+    tools = {t.name: t for t in cfg.units.tools_for_host(host)}
+    tool_units = [u for t in tools.values() for u in t.units]
+    info: dict[str, UnitInfo] = sysctl.show([*units, *state.units, *tool_units, SESSION_TARGET, SYNC_PATH])
     p.session_active = info[SESSION_TARGET].running
     masked = {name for name, u in units.items() if u.keep == "masked"}
     for name in masked:
@@ -379,7 +397,23 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
             p.applied.append(name)
         elif fresh or rec.pending:
             p.changed[name] = u.on_change
+    plan_tools(p, tools, info, state)
     return p
+
+
+def plan_tools(p: Plan, tools: dict[str, Tool], info: dict[str, UnitInfo], state: State) -> None:
+    """Start the foreign tools selected here whose units aren't all active; stop those no longer selected."""
+    for name, t in tools.items():
+        if not all(info[u].running for u in t.units):
+            if not any(info[u].failed for u in t.units):  # a failed unit is left to its tool, as for managed units
+                p.tool_start[name] = t.start
+        elif name not in state.tools or state.tools[name] != t.stop:
+            p.tool_adopt[name] = t.stop
+    for name, stop in state.tools.items():
+        if name not in tools:
+            p.tool_forget.append(name)
+            if stop:
+                p.tool_stop[name] = stop
 
 
 def is_mask(path: Path) -> bool:
@@ -471,6 +505,19 @@ def execute(cfg: Manifest, p: Plan, sysctl: Systemctl, state: State, apply_defer
             continue
         act(f"start {name}", "start", "--no-block", "--", name)
 
+    tools = {t.name: t for t in cfg.units.tools_for_host(p.host)}
+    for name, cmd in p.tool_stop.items():
+        if run_shell(f"stop foreign {name}", cmd, out):
+            state.tools.pop(name, None)
+    for name in p.tool_forget:
+        if name not in p.tool_stop:
+            state.tools.pop(name, None)
+    for name, cmd in p.tool_start.items():
+        if run_shell(f"start foreign {name}", cmd, out):
+            state.tools[name] = tools[name].stop
+    for name, stop in p.tool_adopt.items():
+        state.tools[name] = stop
+
     for name, u in units.items():
         rec = state.units.get(name)
         if rec is None:
@@ -482,6 +529,25 @@ def execute(cfg: Manifest, p: Plan, sysctl: Systemctl, state: State, apply_defer
             state.units.pop(name, None)
     state.save()
     return out
+
+
+TOOL_TIMEOUT = 300
+
+
+def run_shell(desc: str, cmd: str, out: Outcome) -> bool:
+    """Run a [foreign.NAME] command with ``sh -c`` from the home directory, noting the result in ``out``."""
+    log.debug("run: sh -c %r", cmd)
+    try:
+        r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, check=False, cwd=Path.home(),
+                           stdin=subprocess.DEVNULL, timeout=TOOL_TIMEOUT)  # fmt: skip
+    except subprocess.TimeoutExpired:
+        out.errors.append(f"{desc}: `{cmd}` still running after {TOOL_TIMEOUT}s")
+        return False
+    if r.returncode:
+        out.errors.append(f"{desc}: `{cmd}` exited {r.returncode}: {(r.stderr or r.stdout).strip()}")
+        return False
+    out.done.append(f"{desc}: ran `{cmd}`")
+    return True
 
 
 def apply_pending(sysctl: Systemctl, state: State, only: list[str]) -> Outcome:

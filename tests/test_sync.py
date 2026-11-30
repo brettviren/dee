@@ -462,3 +462,84 @@ def test_dee_argv_prefers_running_script(tmp_path, monkeypatch):
     assert sync.dee_argv() == [str(script)]
     monkeypatch.setattr("sys.argv", ["/usr/lib/python3/runpy.py"])
     assert sync.dee_argv()[1:] == ["-m", "dee"]
+
+
+# ---- [foreign.NAME] tools ----------------------------------------------------------------
+
+
+def tool_cfg(tmp_path, on="haiku", stop=True):
+    marks = tmp_path / "marks"
+    marks.mkdir(exist_ok=True)
+    text = (
+        MANIFEST
+        + f"""
+[foreign.myweb]
+on = "{on}"
+units = ["myweb-sync.timer"]
+start = "echo up >> {marks}/start"
+"""
+        + (f'stop = "echo down >> {marks}/stop"\n' if stop else "")
+    )
+    return config.parse(text, tmp_path / "config.toml"), marks
+
+
+def test_foreign_tool_started_once_then_stopped(tmp_path):
+    cfg, marks = tool_cfg(tmp_path)
+    fake = FakeSystemctl(ALL)
+    p, out = do_sync(cfg, fake)
+    assert "myweb" in p.tool_start and not out.errors
+    assert any(d.startswith("start foreign myweb: ran") for d in out.done)
+    assert (marks / "start").read_text() == "up\n"
+    assert sync.State.load().tools == {"myweb": f"echo down >> {marks}/stop"}
+    # the tool left its timer active: nothing more to do, and dee still never touches it
+    fake.units["myweb-sync.timer"] = UnitInfo("myweb-sync.timer", "loaded", "active", "waiting")
+    p = sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load())
+    assert not p.tool_start and not p.tool_stop
+    assert not any("myweb" in " ".join(c) for c in fake.calls if c[0] in ("start", "stop"))
+    # deselected: the remembered stop command runs, even though the entry's stop was since edited
+    cfg2, _ = tool_cfg(tmp_path, on="hal")
+    p, out = do_sync(cfg2, fake)
+    assert list(p.tool_stop) == ["myweb"] and not out.errors
+    assert (marks / "stop").read_text() == "down\n"
+    assert sync.State.load().tools == {}
+    assert sync.plan(cfg2, cfg2.host("haiku"), fake, sync.State.load()).empty
+
+
+def test_foreign_tool_already_up_is_adopted(tmp_path):
+    cfg, marks = tool_cfg(tmp_path)
+    fake = FakeSystemctl(ALL)
+    fake.units["myweb-sync.timer"] = UnitInfo("myweb-sync.timer", "loaded", "active", "waiting")
+    p, _ = do_sync(cfg, fake)
+    assert not p.tool_start and "myweb" in p.tool_adopt and not (marks / "start").exists()
+    assert "myweb" in sync.State.load().tools
+    assert sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).tool_adopt == {}
+
+
+def test_foreign_tool_failure_is_retried_and_failed_unit_left(tmp_path):
+    cfg, marks = tool_cfg(tmp_path)
+    cfg.units.tools["myweb"].start = "echo no >&2; exit 3"
+    fake = FakeSystemctl(ALL)
+    p, out = do_sync(cfg, fake)
+    assert out.errors == ["start foreign myweb: `echo no >&2; exit 3` exited 3: no"]
+    assert sync.State.load().tools == {}
+    assert "myweb" in sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).tool_start
+    fake.units["myweb-sync.timer"] = UnitInfo("myweb-sync.timer", "loaded", "failed", "failed")
+    assert not sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).tool_start
+
+
+def test_foreign_tool_without_stop_is_just_forgotten(tmp_path):
+    cfg, marks = tool_cfg(tmp_path, stop=False)
+    fake = FakeSystemctl(ALL)
+    do_sync(cfg, fake)
+    cfg2, _ = tool_cfg(tmp_path, on="hal", stop=False)
+    p, out = do_sync(cfg2, fake)
+    assert p.tool_forget == ["myweb"] and not p.tool_stop and sync.State.load().tools == {}
+
+
+def test_foreign_tool_shown_in_diff(tmp_path, cli_fake):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        path.read_text() + '\n[foreign.myweb]\non = "haiku"\nunits = ["myweb-sync.timer"]\nstart = "true"\n'
+    )
+    assert "run `true` (starts foreign myweb)" in invoke("diff", code=1)
+    assert "foreign myweb" in invoke("show")

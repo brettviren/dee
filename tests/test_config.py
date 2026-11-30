@@ -79,7 +79,15 @@ def test_overrides():
         ('[overrides.a.y]\ndropin = ""\n', "y is not a [units.*] entry"),
         ('[units.x]\non = "*"\n[overrides.a.x]\nother = 1\n', "needs exactly one key, dropin"),
         ('[units.x]\non = "work"\n[overrides.a.x]\ndropin = ""\n', "x is not selected on a"),
-        ("[foreign]\nunit = []\n", "the only key is units"),
+        ("[foreign]\nunit = []\n", "the only plain key of [foreign] is units"),
+        ('[foreign.t]\nunits = ["t.timer"]\nstart = "t"\n', "needs `on`"),
+        ('[foreign.t]\non = "*"\nstart = "t"\n', "needs `units`"),
+        ('[foreign.t]\non = "*"\nunits = ["t.timer"]\n', "needs `start`"),
+        ('[foreign.t]\non = "*"\nunits = ["t.timer"]\nstart = "t"\nstopp = "x"\n', "unknown keys"),
+        (
+            '[units.t]\nunit = "t.timer"\non = "*"\n[foreign.t]\non = "*"\nunits = ["t.timer"]\nstart = "t"\n',
+            "matches a [foreign] glob",
+        ),
         ('[units.ssh-tun-x]\non = "*"\n[foreign]\nunits = ["ssh-tun-*"]\n', "matches a [foreign] glob"),
     ],
 )

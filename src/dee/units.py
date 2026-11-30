@@ -14,6 +14,12 @@ dropin = '''...'''
 [foreign]                       # written by other tools; reported, never touched
 units = ["ssh-tun-*", "web-ui-*", "messnet.service"]
 
+[foreign.myweb]                 # a tool that installs its own units: dee runs its commands
+on = "home"                     # host selector
+units = ["myweb-sync.timer"]    # the units it leaves active; start runs while any is not
+start = "myweb setup systemd --sync && systemctl --user daemon-reload && systemctl --user start myweb-sync.timer"
+stop = "systemctl --user stop myweb-sync.timer"   # when the host stops being selected (optional)
+
 [notify]                        # what happens when a managed unit fails (dee-notify@.service)
 on_failure = true               # add OnFailure=dee-notify@%n.service to managed units
 email = "bv"                    # also mail with systemd_email (default: no mail)
@@ -33,6 +39,7 @@ NOTIFY_KEYS = {"on_failure", "email"}
 KEEPS = ("always", "session", "manual", "masked")
 ON_CHANGE = ("none", "reload", "restart", "defer")
 UNIT_KEYS = {"unit", "on", "keep", "on_change", "dropin", "watch"}
+TOOL_KEYS = {"on", "units", "start", "stop"}
 UNIT_TYPES = ("service", "timer", "path", "socket", "target", "mount", "automount", "slice", "scope")
 UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]+\.(" + "|".join(UNIT_TYPES) + r")$")
 
@@ -56,6 +63,17 @@ class Override:
 
 
 @dataclass
+class Tool:
+    """A foreign tool that sets up its own units: dee runs ``start`` where it is selected, ``stop`` where not."""
+
+    name: str
+    on: Selector
+    units: list[str]  # unit names; the tool is up when all of them are active
+    start: str  # sh -c; must be safe to repeat
+    stop: str | None = None
+
+
+@dataclass
 class Notify:
     on_failure: bool = True
     email: str | None = None
@@ -66,6 +84,7 @@ class UnitsSpec:
     units: dict[str, Unit] = field(default_factory=dict)
     overrides: dict[tuple[str, str], Override] = field(default_factory=dict)  # (host, unit name)
     foreign: list[str] = field(default_factory=list)  # globs of unit names
+    tools: dict[str, Tool] = field(default_factory=dict)  # [foreign.NAME]
     notify: Notify = field(default_factory=Notify)
 
     def for_host(self, host: Host) -> list[Unit]:
@@ -75,8 +94,16 @@ class UnitsSpec:
     def override(self, host: str, unit: str) -> Override | None:
         return self.overrides.get((host, unit))
 
+    def tools_for_host(self, host: Host) -> list[Tool]:
+        return [t for t in self.tools.values() if host.matches(t.on)]
+
+    @property
+    def foreign_globs(self) -> list[str]:
+        """Every foreign unit name or glob: the plain [foreign] ones and those of the [foreign.NAME] tools."""
+        return list(dict.fromkeys([*self.foreign, *(u for t in self.tools.values() for u in t.units)]))
+
     def is_foreign(self, unit: str) -> bool:
-        return any(fnmatch.fnmatchcase(unit, g) for g in self.foreign)
+        return any(fnmatch.fnmatchcase(unit, g) for g in self.foreign_globs)
 
 
 def choice(d: dict, key: str, choices: tuple[str, ...], default: str, where: str) -> str:
@@ -100,6 +127,23 @@ def parse_unit(name: str, d, where: str, hosts: dict[str, Host]) -> Unit:
     return Unit(name, unit, selector(d["on"], f"{where} on", hosts), choice(d, "keep", KEEPS, "always", where),
                 choice(d, "on_change", ON_CHANGE, "none", where), opt_str(d, "dropin", where),
                 str_list(d, "watch", where))  # fmt: skip
+
+
+def parse_tool(name: str, d, where: str, hosts: dict[str, Host]) -> Tool:
+    check_name(name, where)
+    if not isinstance(d, dict):
+        raise ConfigError(f"{where}: expected a table, got {d!r} (the only plain key of [foreign] is units)")
+    if unknown := set(d) - TOOL_KEYS:
+        raise ConfigError(f"{where}: unknown keys {sorted(unknown)} (allowed: {', '.join(sorted(TOOL_KEYS))})")
+    if "on" not in d:
+        raise ConfigError(f'{where}: needs `on`, a host selector (use "*" for every host)')
+    names = str_list(d, "units", where)
+    if not names:
+        raise ConfigError(f"{where}: needs `units`, the units the tool leaves active")
+    start = opt_str(d, "start", where)
+    if start is None:
+        raise ConfigError(f"{where}: needs `start`, a shell command that sets the tool up and starts its units")
+    return Tool(name, selector(d["on"], f"{where} on", hosts), names, start, opt_str(d, "stop", where))
 
 
 def parse(data: dict, hosts: dict[str, Host]) -> UnitsSpec:
@@ -129,16 +173,18 @@ def parse(data: dict, hosts: dict[str, Host]) -> UnitsSpec:
             overrides[(host, name)] = Override(host, name, d["dropin"])
 
     raw = data.get("foreign", {})
-    if not isinstance(raw, dict) or set(raw) - {"units"}:
-        raise ConfigError("[foreign]: the only key is units, a list of unit name globs")
+    if not isinstance(raw, dict):
+        raise ConfigError("[foreign]: expected a table")
     foreign = str_list(raw, "units", "[foreign]")
+    tools = {name: parse_tool(name, d, f"[foreign.{name}]", hosts) for name, d in raw.items() if name != "units"}
+    spec = UnitsSpec(units, overrides, foreign, tools)
     for u in units.values():
-        if any(fnmatch.fnmatchcase(u.unit, g) for g in foreign):
+        if spec.is_foreign(u.unit):
             raise ConfigError(f"[units.{u.name}]: {u.unit} matches a [foreign] glob; dee can't also manage it")
     raw = data.get("notify", {})
     if not isinstance(raw, dict) or set(raw) - NOTIFY_KEYS:
         raise ConfigError(f"[notify]: allowed keys are {', '.join(sorted(NOTIFY_KEYS))}")
     if not isinstance(raw.get("on_failure", True), bool):
         raise ConfigError("[notify]: on_failure must be true or false")
-    notify = Notify(raw.get("on_failure", True), opt_str(raw, "email", "[notify]"))
-    return UnitsSpec(units, overrides, foreign, notify)
+    spec.notify = Notify(raw.get("on_failure", True), opt_str(raw, "email", "[notify]"))
+    return spec
