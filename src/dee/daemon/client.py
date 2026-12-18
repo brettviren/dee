@@ -128,7 +128,8 @@ def stop_daemon() -> bool:
     if systemd_units_installed() and not os.environ.get("DEE_SOCKET"):
         r = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "dee.service"], check=False)
         if r.returncode == 0:
-            subprocess.run(["systemctl", "--user", "stop", "dee.service"], check=False)
+            # (systemctl warns that dee.socket can start it again: that is the point)
+            subprocess.run(["systemctl", "--user", "stop", "dee.service"], check=False, capture_output=True)
             return True
     try:
         call("shutdown", autostart=False)
