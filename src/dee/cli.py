@@ -302,16 +302,18 @@ def list_web(c: Ctx) -> None:
         click.echo(f"no web front door on {cfg.hostname} ([web] on doesn't select it)")
         return
     rows = [["SERVICE", "INSTANCE", "URL", "DIR"]]
-    seen = set()
+    seen: set[tuple[str, str]] = set()
     for inst in instances.registered(cfg):
-        seen.add(inst.service)
+        seen.add((inst.service, inst.name))
         rows.append([inst.service, inst.name, url_for(cfg.hostname, inst.service, inst.name, cfg.domain, cfg.port),
                      inst.dir or ""])  # fmt: skip
     for svc in sorted(cfg.services.values(), key=lambda s: s.name):
+        if svc.singleton and (svc.name, DEFAULT_INSTANCE) in seen:
+            continue
         if svc.singleton:
             rows.append([svc.name, DEFAULT_INSTANCE, url_for(cfg.hostname, svc.name, DEFAULT_INSTANCE, cfg.domain,
                                                              cfg.port), svc.connect or ""])  # fmt: skip
-        elif svc.name not in seen:
+        elif not any(s == svc.name for s, _ in seen):
             rows.append([svc.name, "-", "(dee start web " + svc.name + " DIR)", ""])
     _table(rows)
     if cfg.hosts:

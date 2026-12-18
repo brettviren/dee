@@ -1,27 +1,224 @@
-#+title: Wrangling systemd
+#+title: dee: what runs on each of my accounts
 
-Goals:
+One manifest, shared by every account through vcsh, says what each host
+runs.  dee makes it so:
+
+- *units*: systemd user units, enabled per host, with drop-ins, masks and
+  a policy for what to do when a unit's definition changes (=dee sync=);
+- *tun*: persistent ssh tunnels between hosts, retried gently (this was
+  [[https://github.com/brettviren/ssh-tun][ssh-tun]]);
+- *web*: one front door per host to local web UIs, at
+  =http://[INSTANCE.]SERVICE.HOST.localhost:8484/=, starting instances
+  on the first visit and reaching other hosts' front doors through ssh
+  (this was [[https://github.com/brettviren/web-ui][web-ui]]).
+
+One *dee daemon* per account keeps the tunnels up and runs the web front
+door and its instances.  The =dee= command talks to it over a Unix socket
+and starts it when needed.
+
+* Install
+
+#+begin_src sh
+uv tool install --editable ~/dev/dee     # or: uv tool install git+https://github.com/brettviren/dee
+dee install                              # vcsh hooks, then `dee sync`
+loginctl enable-linger                   # optional: `always` units and tunnels from boot, not login
+#+end_src
+
+=dee install= (really its =dee sync=) writes dee's units to
+=~/.local/share/systemd/user=: =dee-sync.path= (runs =dee sync= when the
+manifest changes), the targets that enable units, and, on hosts with
+tunnels or a web front door, the daemon's =dee.service=, =dee.socket=
+and =dee-web.socket=.  It never writes to =~/.config/systemd/user=, which
+vcsh shares.
+
+* The manifest
+
+=~/.config/dee/config.toml= (or =-c FILE=, =$DEE_CONFIG=).
+=examples/config.toml= is a full, commented one.
+
+#+begin_src toml
+[hosts.haiku]
+tags = ["home", "seat", "x11", "desktop", "homesync"]
+id = 1                          # for port arithmetic in [tunnels]
+
+[hosts.wcgpu0]
+tags = ["work", "gpu", "desktop", "worksync"]
+account = "bviren"              # ssh to bviren@wcgpu0
+id = 5
+
+[units.syncthing]               # systemd user units
+unit = "syncthing.service"
+on = "*"                        # host selector
+keep = "always"                 # always | session | manual | masked
+on_change = "restart"           # none | reload | restart | defer
+
+[tunnels.sshst]                 # ssh tunnels: one link per (from host, to host)
+from = "homesync"
+to = "worksync"
+keep = "session"                # always | session | manual
+vars = { port = "22000 + 10*(to_id - 4) + from_id" }
+local = ["{port}:localhost:22000"]
+remote = ["{port}:localhost:22000"]
+
+[web]                           # the web front door
+on = "haiku, hokum, hierocles, wcgpu0"
+port = 8484
+
+[web.services.maggie]
+command = ["maggie"]
+marker = ".beads"
+env = { MAGGIE_ADDR = "unix:{socket}", MAGGIE_BEADS_DIR = "{dir}" }
+
+[web.instances.wcgpu0.maggie]   # started on the first visit
+xero = "~/dune/xero/.beads"
+#+end_src
+
+*Selectors* (=on=, =from=, =to=) match host names and tags: =a+b= both,
+=!a= not, =a,b= either, =*= every declared host.
+
+* Commands
+
+Every command is =dee VERB [KIND] ...=; the kinds are =host=, =unit=,
+=tun=, =web= and =daemon= (plurals and =tunnel= work too).  Every command
+takes =-h=.
+
+| verb    | what                                                    | e.g.                                   |
+|---------+---------------------------------------------------------+----------------------------------------|
+| list    | what the manifest configures                            | =dee list tun -a=, =dee list web=      |
+| show    | one thing in detail                                     | =dee show tun bnl=, =dee show config=  |
+| status  | what is running (units also on other hosts, over ssh)   | =dee status=, =dee status unit -a=     |
+| check   | the manifest and this host's setup                      | =dee check=                            |
+| start   | tunnels, web instances, units, the daemon               | =dee start web maggie .=               |
+| stop    |                                                         | =dee stop tun bnl=, =dee stop daemon=  |
+| restart | (=--pending=: apply deferred unit changes)              | =dee restart unit --pending=           |
+| run     | in the foreground: the daemon, one link, an instance    | =dee run tun bnl.hierocles=            |
+| sync    | make this host's units match the manifest               | =dee sync -n=                          |
+| logs    | a unit's journal, the daemon's, a link's, an instance's | =dee logs tun bnl.hierocles -f=        |
+| add     | a tunnel or host, keeping the manifest's comments       | =dee add tun mail -f seat -t hierocles -L 1143:localhost:143= |
+| remove  |                                                         | =dee remove tun mail=                  |
+| edit    | the manifest, in =$EDITOR=, then check it               |                                        |
+| draw    | the tunnels, with GraphViz                              | =dee draw -o tunnels.pdf -g home,work= |
+| survey  | what other accounts have for user services             | =dee survey -a=                        |
+
+* The daemon
+
+=dee run daemon= is the one long-running dee process of an account.  It
+
+- keeps up this host's tunnel links: =keep = "always"= ones from its start,
+  =session= ones while =graphical-session.target= is active, =manual= ones
+  from =dee start tun= to =dee stop tun=.  Failed connections are retried
+  after 10s, doubling to 15m, and no two ssh attempts on a host come less
+  than 5s apart;
+- serves the web front door on =$XDG_RUNTIME_DIR/dee/web/front.sock= and
+  (on seats) =localhost:8484=, starting a web instance on its first visit
+  and opening a tunnel link (=web.HOST=) to another host's front door on
+  the first visit there.  Before connecting, that link runs
+  =dee start web --print-socket= on the far host, which starts its daemon;
+- runs the web instances as its children; their output goes to
+  =~/.local/state/dee/logs/= (=dee logs web SERVICE INSTANCE=);
+- rereads the manifest when it changes (and on SIGHUP), adding and
+  cancelling a link's forwards on its live connection where that is all
+  that changed.
+
+=dee= talks to it on =$XDG_RUNTIME_DIR/dee/dee.sock= (one JSON request
+and answer per connection, own uid only; see =dee/daemon/client.py=).
+Under systemd it is =dee.service=, socket-activated by =dee.socket= (the
+control socket) and =dee-web.socket= (the front door), so the first =dee=
+command or browser visit starts it, and =dee-always.target= starts it at
+login where tunnels or a front door need it.  Without systemd units, =dee=
+starts it in the background (log: =~/.local/state/dee/logs/daemon.log=).
+
+Stopping the daemon stops every tunnel and instance.  =dee restart daemon=
+after upgrading dee: links reconnect at once, instances start on their
+next visit.
+
+* Moving from ssh-tun and web-ui
+
+Once per account, after dee (with this change) is installed there.  The
+manifest takes over =~/.config/ssh-tun/config.toml= and
+=~/.config/web-ui/config.toml=; web-ui's registered instances move to
+=~/.local/state/dee/web/instances=.
+
+#+begin_src sh
+# 1. dee, with its new dependency (tomlkit)
+cd ~/dev/dee && git pull && uv tool install --editable . --reinstall
+
+# 2. Stop and remove ssh-tun's units (the links, ssh-tun-sync.path, its enable
+#    symlinks in ~/.config/systemd/user) and its ~/.ssh/config.ssh-tun.
+ssh-tun uninstall 2>/dev/null || {
+  systemctl --user disable --now ssh-tun-sync.path
+  systemctl --user stop 'ssh-tun-*'
+  rm -f ~/.local/share/systemd/user/ssh-tun-* ~/.config/systemd/user/*.wants/ssh-tun-*
+}
+
+# 3. Stop and remove web-ui's: the front door's socket and service, its tunnels
+#    and the instances it started (transient units, which vanish when stopped).
+systemctl --user disable --now web-ui-proxy.socket web-ui-proxy.service 2>/dev/null
+systemctl --user stop 'web-ui-*'
+rm -f ~/.local/share/systemd/user/web-ui-* ~/.config/systemd/user/*.wants/web-ui-*
+systemctl --user daemon-reload
+systemctl --user reset-failed 'web-ui-*' 'ssh-tun-*' 2>/dev/null
+
+# 4. web-ui's registered instances (those you started with `web-ui up`)
+mkdir -p ~/.local/state/dee/web/instances
+cp -rn ~/.config/web-ui/instances/. ~/.local/state/dee/web/instances/ 2>/dev/null
+
+# 5. dee's daemon, now that port 8484 is free
+dee sync                         # writes and starts dee.socket, dee-web.socket, dee.service
+dee restart daemon               # if it was already running without the port
+dee check                        # should say "no ssh-tun or web-ui units left"
+dee status
+
+# 6. ssh aliases of tunnels landing here (e.g. gitea-home on the work desktops):
+#    in ~/.ssh/config, replace `Include ~/.ssh/config.ssh-tun` by
+Include ~/.ssh/config.dee
+
+# 7. When every host is done: uv tool uninstall ssh-tun web-ui
+#    (~/.config/ssh-tun and ~/.config/web-ui are gone from vcsh already)
+#+end_src
+
+On a host where you pull the dots (vcsh) before updating dee, the old dee
+can't read the new manifest (=dee-sync.service= fails), and ssh-tun's
+path unit sees its config vanish and stops its links: update dee first.
+
+Old names, new names:
+
+| ssh-tun / web-ui                    | dee                                     |
+|-------------------------------------+-----------------------------------------|
+| =ssh-tun ls=, =ssh-tun ls -a=       | =dee list tun=, =dee list tun -a=       |
+| (state column of =ssh-tun ls=)      | =dee status tun=                        |
+| =ssh-tun up NAME= / =down NAME=     | =dee start tun NAME= / =dee stop tun NAME= |
+| =ssh-tun show=, =ports=, =viz=      | =dee show tun=, -, =dee draw=           |
+| =ssh-tun add/rm/host/edit=          | =dee add tun=, =dee remove tun=, =dee add host=, =dee edit= |
+| =ssh-tun sync=, =install=           | the daemon follows the manifest; =dee sync=, =dee install= |
+| =ssh-tun logs NAME=                 | =dee logs tun TUNNEL.HOST=              |
+| =[settings]=                        | =[tun]= (=ssh_include= is now =~/.ssh/config.dee=) |
+| =web-ui serve [--detach]=           | the daemon; =dee start web=             |
+| =web-ui up SERVICE [DIR]=           | =dee start web SERVICE [DIR]=           |
+| =web-ui down=, =url=, =ls=          | =dee stop web=, =dee show web --url=, =dee list web= / =dee status web= |
+| =web-ui tunnel HOST=                | =dee start tun web.HOST= (or just visit) |
+| =web-ui logs SERVICE INSTANCE=      | =dee logs web SERVICE INSTANCE=         |
+| =web-ui install=, =gen systemd=     | =dee sync=                              |
+| =[services.X]=, =[instances.H.X]=   | =[web.services.X]=, =[web.instances.H.X]= |
+| service =hosts = [...]=             | service =on = "selector"=               |
+| =[hosts.H] ssh=, =web_ui=           | =[hosts.H]=; =[web] peers=, =[web] dee= |
+
+* Why
 
 - migrate my services and cron jobs from supervisord and cron to systemd.
 
-- accommodate the commonalities and variability of configuration over my accounts with centralized and general config files that I continue to manage and deploy with vcsh.
+- accommodate the commonalities and variability of configuration over my
+  accounts with centralized and general config files that I continue to
+  manage and deploy with vcsh.
 
-- have my services and systemd react to changes in configuration files in ways that do not interrupt ongoing service provision. 
+- have my services and systemd react to changes in configuration files in
+  ways that do not interrupt ongoing service provision.
 
-- where needed, upgrade my various personal services to support these goals 
+- have most services run on account hosts regardless of my X11 or SSH
+  account session status, have select services be contingent on session.
 
-- have most services run on account hosts regardless of my X11 or SSH account session status, have select services be contingent on session
+=plan.md= has the plan and =docs/survey/= what each account had.
 
+* Development
 
-Some of the services:
-
-- ssh-tun (mine, has systemd integration)
-- web-ui (mine, starts sub-services internally)
-- messnet (mine)
-- agentsview (3rd party)
-- those maintained by supervisord as listed in  =~/scripts/supervisor.conf= 
-- crontabs managed by =manycron= as listed in =~/.config/manycron/config.toml=
-
-Some of my services may need improvements to support achieving the goals and providing those upgrades is in scope for this project.
-
-
+See =CLAUDE.md=: =uv sync=, =uv run pytest=, =uv run ruff check=.
