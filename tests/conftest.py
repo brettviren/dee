@@ -1,3 +1,5 @@
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,11 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("DEE_UNIT_DIR", str(tmp_path / "units"))
     monkeypatch.setenv("DEE_STATE_DIR", str(tmp_path / "state"))
+    run = Path(tempfile.mkdtemp(prefix="dee-", dir="/tmp"))  # Unix socket paths must stay short
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+    monkeypatch.delenv("DEE_SOCKET", raising=False)
+    yield
+    shutil.rmtree(run, ignore_errors=True)
 
 
 @pytest.fixture

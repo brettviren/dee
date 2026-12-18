@@ -66,7 +66,8 @@ def test_example(example):
 
 
 def test_link_ssh_destination_uses_account(tmp_path):
-    cfg = cfg_of('[hosts.a]\n[hosts.w]\naccount = "bv"\n[tunnels.s]\nfrom = "a"\nto = "w"\nlocal = ["1:h:1"]\n', tmp_path)
+    text = '[hosts.a]\n[hosts.w]\naccount = "bv"\n[tunnels.s]\nfrom = "a"\nto = "w"\nlocal = ["1:h:1"]\n'
+    cfg = cfg_of(text, tmp_path)
     [lk] = cfg.tun.links(cfg.host("a"))
     from dee.tun import ssh
 

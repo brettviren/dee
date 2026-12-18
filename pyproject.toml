@@ -37,3 +37,4 @@ select = ["E", "F", "W", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # Taken over from web-ui as they were.
 "src/dee/web/{proxy,names,fileserver}.py" = ["E501", "B904", "UP031"]
+"tests/test_web_{proxy,names}.py" = ["E501"]

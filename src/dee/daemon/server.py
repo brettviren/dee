@@ -158,9 +158,10 @@ class Daemon:
         fds = activation.listen_fds()
         await self.listen_control(fds.get("control", []))
         await self.start_web(fds.get("web", []))
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, self.stopping.set)
-        loop.add_signal_handler(signal.SIGHUP, lambda: self.reload(force=True))
+        with contextlib.suppress(ValueError, RuntimeError):  # only in the main thread (not in tests)
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, self.stopping.set)
+            loop.add_signal_handler(signal.SIGHUP, lambda: self.reload(force=True))
         if self.watch_session:
             self.tunnels.session = await asyncio.to_thread(session_active)
         self.tunnels.reconcile()
