@@ -338,7 +338,7 @@ def test_apply_pending_skips_restarted(cfg):
 def test_session_target_wants_pending_service(cfg):
     files = sync.generate(cfg, cfg.host("haiku"), argv=["/bin/dee"])
     assert f"Wants={sync.PENDING_SERVICE}" in files[sync.SESSION]
-    assert "apply --pending" in files[sync.PENDING_SERVICE]
+    assert "restart unit --pending" in files[sync.PENDING_SERVICE]
 
 
 def test_show_timestamps_and_binary_newer(tmp_path):

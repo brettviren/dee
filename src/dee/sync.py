@@ -35,7 +35,7 @@ of each one's effective definition (``systemctl cat`` plus its ``watch``
 files), and deferred changes.  A unit that drops out of the manifest is
 stopped *before* its files go, since a unit whose files vanish keeps running.
 
-:func:`plan` works out what to do without changing anything (``dee diff``);
+:func:`plan` works out what to do without changing anything (``dee sync -n``);
 :func:`execute` does it (``dee sync``).
 """
 
@@ -190,7 +190,7 @@ def sync_units(cfg: Manifest, units: list[Unit], head: str, argv: list[str]) -> 
         + f"ExecStart={exec_line([*argv, '--config', str(cfg.path), 'notify-failed'])} %i\n",
         PENDING_SERVICE: head + "\n[Unit]\nDescription=dee: apply deferred restarts as the session starts\n"
         + f"After={SESSION}\n\n[Service]\nType=oneshot\n"
-        + f"ExecStart={exec_line([*argv, '--config', str(cfg.path), '-l', 'info', 'apply', '--pending'])}\n",
+        + f"ExecStart={exec_line([*argv, '--config', str(cfg.path), '-l', 'info', 'restart', 'unit', '--pending'])}\n",
     }
 
 
@@ -601,7 +601,7 @@ def execute(cfg: Manifest, p: Plan, sysctl: Systemctl, state: State, apply_defer
         elif policy == "defer":
             if not rec.pending:
                 rec.pending, rec.pending_since = True, time.time()
-            out.done.append(f"defer {name} (dee apply --pending to restart it)")
+            out.done.append(f"defer {name} (`dee restart unit --pending` restarts it)")
         else:
             rec.pending = False
 
