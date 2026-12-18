@@ -349,6 +349,7 @@ class Plan:
     start: list[str] = field(default_factory=list)
     adopt: list[str] = field(default_factory=list)  # newly managed, already running
     changed: dict[str, str] = field(default_factory=dict)  # unit -> on_change policy
+    deferred: list[str] = field(default_factory=list)  # a deferred change still waits for a restart
     applied: list[str] = field(default_factory=list)  # deferred, but (re)started since
     mask: list[str] = field(default_factory=list)  # write UNIT -> /dev/null
     unmask: list[str] = field(default_factory=list)  # remove dee's mask
@@ -388,6 +389,8 @@ class Plan:
         out += [f"adopt {u} (already running)" for u in self.adopt]
         out += [f"{verb(p)} {u} (changed)" for u, p in self.changed.items()]
         out += [f"clear pending {u} (restarted since)" for u in self.applied]
+        out += [f"note: {u} has a deferred change; `dee restart unit --pending` (or any restart) applies it"
+                for u in self.deferred]
         out += [f"start {u}" for u in self.start]
         out += [f"run `{c}` (starts foreign {n})" for n, c in self.tool_start.items()]
         out += [f"run `{c}` (stops foreign {n}, no longer selected)" for n, c in self.tool_stop.items()]
@@ -476,8 +479,10 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
         fresh = name in touched or (rec.digest and rec.digest != digest(sysctl, u))
         if rec.pending and not fresh and restarted_since(i, rec):
             p.applied.append(name)
-        elif fresh or rec.pending:
+        elif fresh or (rec.pending and u.on_change != "defer"):  # a failed reload/restart is tried again
             p.changed[name] = u.on_change
+        elif rec.pending:  # deferred, not yet restarted: only a restart applies it, not a sync
+            p.deferred.append(name)
     plan_tools(p, tools, info, state)
     plan_ssh(p, cfg, host)
     if any(path == DAEMON_SERVICE and path in have for path in p.write) and sysctl.show([DAEMON_SERVICE])[

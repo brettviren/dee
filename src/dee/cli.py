@@ -649,6 +649,9 @@ def check_cmd(c: Ctx) -> None:
         p = sync_mod.plan(cfg, here, c.systemctl(), sync_mod.State.load())
         say(p.empty or None, "units match the manifest" if p.empty else
             "units differ from the manifest: see `dee sync -n`, then run `dee sync`")  # fmt: skip
+        if p.deferred:
+            say(None, f"deferred changes wait for a restart of {', '.join(p.deferred)}: "
+                      "`dee restart unit --pending` (or restart them yourself, or log in again)")  # fmt: skip
         watching = c.systemctl().show([sync_mod.SYNC_PATH])[sync_mod.SYNC_PATH].running
         say(watching or None, "manifest changes are synced automatically" if watching else
             "manifest changes aren't synced automatically: run `dee install`")  # fmt: skip
@@ -1069,7 +1072,7 @@ def sync_cmd(c: Ctx, dry_run: bool) -> None:
 
 def _print_plan(p: sync_mod.Plan) -> None:
     lines = p.lines()
-    if not lines:
+    if p.empty:
         click.echo(f"{p.host.name}: up to date")
     for line in lines:
         click.echo(line, err=line.startswith(("warning:", "note:")))

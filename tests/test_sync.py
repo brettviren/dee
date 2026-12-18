@@ -200,7 +200,9 @@ def test_on_change_restart_and_defer(cfg):
     assert ("try-restart", "--", "emacs@sticky.service") not in fake.calls
     state = sync.State.load()
     assert state.units["emacs@sticky.service"].pending and not state.units["syncthing.service"].pending
-    assert sync.plan(cfg, cfg.host("haiku"), fake, state).changed == {"emacs@sticky.service": "defer"}
+    p = sync.plan(cfg, cfg.host("haiku"), fake, state)  # still pending: nothing for a sync to do
+    assert p.empty and not p.changed and p.deferred == ["emacs@sticky.service"]
+    assert any("`dee restart unit --pending`" in ln for ln in p.lines())
     out = sync.apply_pending(fake, state, ["sticky"])
     assert out.done == ["restart emacs@sticky.service"]
     assert sync.plan(cfg, cfg.host("haiku"), fake, sync.State.load()).empty
