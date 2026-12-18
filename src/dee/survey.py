@@ -32,7 +32,7 @@ k failed "$(systemctl --user list-units --state=failed --plain --no-legend 2>/de
 k display "$(env_of DISPLAY)"
 k ssh_auth_sock "$(env_of SSH_AUTH_SOCK)"
 missing=
-for t in vcsh uv dee ssh-tun web-ui messnet syncthing; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+for t in vcsh uv dee messnet syncthing; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 k missing "$missing"
 k vcsh "$(vcsh list 2>/dev/null)"
 """

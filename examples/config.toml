@@ -1,7 +1,7 @@
 # ~/.config/dee/config.toml: one manifest for every account (shared with vcsh).
 #
-# Each host runs the units whose `on` selector matches it.  Selectors use the
-# same grammar as ssh-tun:
+# Each host runs the systemd units, ssh tunnels and web front door whose
+# selectors match it.  Selectors:
 #   "seat"            hosts tagged seat (or named seat)
 #   "home+seat"       tagged home AND seat
 #   "work+!gpu"       work but not gpu
@@ -16,34 +16,43 @@
 
 # ---- hosts ------------------------------------------------------------------
 # Tags: home/work (site), seat (I sit at it), x11 (runs my X session),
-# laptop, gpu.  `account` defaults to whatever ssh
-# picks; the work hosts use a different user name.
+# laptop, gpu; desktop, homesync and worksync place hosts in [tunnels].
+# `account` defaults to whatever ssh picks; the work hosts use a different
+# user name.  `id` is a number for port arithmetic in [tunnels] (from_id,
+# to_id); it only has to be unique among hosts in the same place in a tunnel.
 
 [hosts.hokum]
 tags = ["home", "seat", "x11", "laptop"]
+id = 3
 
 [hosts.haiku]
-tags = ["home", "seat", "x11"]
+tags = ["home", "seat", "x11", "desktop", "homesync"]
+id = 1
 
 [hosts.hal]
 tags = ["home"]
 
 [hosts.heather]
-tags = ["home", "seat", "x11", "laptop"]
+tags = ["home", "seat", "x11", "laptop", "homesync"]
+id = 2
 account = "bviren"
 
 [hosts.yobox]
-tags = ["home"]
+tags = ["home", "desktop"]
+id = 6
 
 [hosts.yozen]
-tags = ["home"]
+tags = ["home", "desktop"]
+id = 7
 
 [hosts.wcgpu0]
-tags = ["work", "gpu"]
+tags = ["work", "gpu", "desktop", "worksync"]
+id = 5
 account = "bviren"
 
 [hosts.hierocles]
-tags = ["work", "x11"]
+tags = ["work", "x11", "desktop", "worksync"]
+id = 4
 account = "bviren"
 
 # ---- long-running services ----------------------------------------------------
@@ -119,8 +128,8 @@ on_change = "restart"
 # on = "gpu"
 # keep = "always"
 
-# agentsview: runs locally wherever it's used, started on demand by web-ui
-# (so it falls under the web-ui-* foreign units).  No `pg push --watch` unit.
+# agentsview: runs locally wherever it's used, started on demand by the dee
+# daemon's web front door ([web.services.agentsview]).  No `pg push --watch` unit.
 
 # ---- scheduled jobs (oneshot .service + .timer) -------------------------------
 
@@ -154,8 +163,8 @@ on = "hierocles"
 # '''
 
 # ---- units other tools write --------------------------------------------------
-# ssh-tun, web-ui and messnet generate their own units; dee reports on them
-# but never writes, starts or stops them.
+# messnet generates its own units; dee reports on them but never writes,
+# starts or stops them.
 
 # ---- ssh agents ---------------------------------------------------------------
 # One ssh agent, ssh-agent-x11.service, and only in the X11 session
@@ -183,7 +192,7 @@ on = "*"
 keep = "masked"
 
 [foreign]
-units = ["ssh-tun-*", "web-ui-*", "messnet.service"]
+units = ["messnet.service"]
 
 # A tool that installs its own units, per host (`myweb setup systemd --sync` bakes
 # this host's PATH into them, so they can't be shared by vcsh).  dee runs `start`
@@ -196,3 +205,105 @@ on = "home"
 units = ["myweb-sync.timer"]
 start = "myweb setup systemd --sync && systemctl --user daemon-reload && systemctl --user start myweb-sync.timer"
 stop = "systemctl --user stop myweb-sync.timer"
+
+# ---- ssh tunnels ----------------------------------------------------------------
+# Each host keeps up the tunnels whose `from` selects it: one ssh process per
+# tunnel and destination host, a "link" named TUNNEL.HOST, run by the dee
+# daemon.  keep: always (from the daemon's start), session (while the
+# graphical session is up), manual (dee start tun NAME).  Forwards are as
+# for ssh -L, -R, -D; {...} is integer arithmetic over from_id, to_id and vars.
+# `dee list tun -a` shows every link; `dee draw -o tunnels.pdf` draws them.
+
+# [tun]                      # defaults shown
+# backoff_min = 10           # seconds to wait after a failure ...
+# backoff_max = 900          # ... doubling up to this
+# stable_after = 60          # a connection that lasted this long resets the wait
+# attempt_gap = 5            # between ANY two ssh attempts on a host (none can go below 5)
+# ssh_include = "~/.ssh/config.dee"   # the `alias` Host blocks landing on this host
+
+[tunnels.gitea-home]
+from = "haiku"
+to = "work+desktop"
+keep = "session"
+remote = ["2222:localhost:22"]
+alias = { name = "gitea-home", port = 2222 }
+
+[tunnels.bnl]
+from = "haiku,hokum,heather"
+to = "hierocles"
+keep = "manual"
+local = ["1993:localhost:993", "1143:localhost:143", "2525:localhost:25", "3128:localhost:3128"]
+
+
+[tunnels.sshst]
+description = "syncthing"
+from = "homesync"
+to = "worksync"
+keep = "session"
+vars = {port = "22000 + 10*(to_id - 4) + from_id"}
+local = ["{port}:localhost:22000"]
+remote = ["{port}:localhost:22000"]
+
+# ---- web front door -----------------------------------------------------------------
+# The dee daemon on each [web] host is a front door to local web UIs:
+#   http://[INSTANCE.]SERVICE.HOST.localhost:8484/
+# On the first visit it starts the instance, or opens an ssh tunnel to HOST's
+# front door (a link web.HOST).  `dee start web SERVICE [DIR]` adds an instance.
+#
+#   http://xero.maggie.wcgpu0.localhost:8484/   maggie on ~/dune/xero/.beads
+#   http://xero.wckb.wcgpu0.localhost:8484/     kb web in ~/dune/xero
+#   http://agentsview.wcgpu0.localhost:8484/    agentsview
+#   http://kb.wckb.haiku.localhost:8484/        kb web in ~/kb
+#   http://syncthing.haiku.localhost:8484/      syncthing (also .wcgpu0.)
+#   http://localhost:8484/                      what runs here, and other hosts
+
+[web]
+on = "haiku, hokum, hierocles, wcgpu0"
+port = 8484
+# Services are started by the daemon, without your login shell's PATH.
+bin_dirs = ["~/.local/bin", "~/.local/share/mise/shims", "~/go/bin", "~/bin"]
+
+# maggie is configured by environment only and listens on TCP (default :8088,
+# every interface), so pin it to a private loopback port.  It runs `bd`, found
+# through bin_dirs (or set MAGGIE_BD_BIN).
+[web.services.maggie]
+command = ["maggie"]
+marker = ".beads"
+# listen = "tcp"
+# env = { MAGGIE_ADDR = "127.0.0.1:{port}", MAGGIE_BEADS_DIR = "{dir}" }
+# Once wcgpu0's maggie is rebuilt from ~/dev/maggie (unix: socket support),
+# drop `listen = "tcp"` above and use:
+env = { MAGGIE_ADDR = "unix:{socket}", MAGGIE_BEADS_DIR = "{dir}" }
+
+# wckb's web UI.  It runs in the instance's directory and serves that
+# directory's store context, like typing `kb web` there.  On a Unix socket it
+# needs no token and accepts the proxied host names.
+[web.services.wckb]
+command = ["kb", "web", "--socket", "{socket}"]
+
+# agentsview: one per host, TCP only.  --public-url makes it trust the proxied origin.
+[web.services.agentsview]
+command = ["agentsview", "serve", "--no-browser", "--host", "127.0.0.1", "--port", "{port}", "--public-url", "{url}"]
+listen = "tcp"
+singleton = true
+on = "wcgpu0, haiku, hokum"                 # where agentsview is installed (uv tool)
+start_timeout = 60
+
+# syncthing, on every host, run by systemd (syncthing.service, with dee's drop-in
+# --gui-address=unix://%h/.config/syncthing/gui.sock).  dee only connects to
+# it: http://syncthing.<host>.localhost:8484/
+[web.services.syncthing]
+connect = "unix:~/.config/syncthing/gui.sock"
+
+# ---- web instances, per host: started on first visit ----------------------------
+
+[web.instances.wcgpu0.maggie]
+xero = "~/dune/xero/.beads"
+xerosere = "~/dune/xerosere/.beads"
+firep = "~/dev/firep/.beads"
+
+[web.instances.wcgpu0.wckb]
+xero = "~/dune/xero"
+
+[web.instances.haiku.wckb]
+kb = "~/kb"

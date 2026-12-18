@@ -13,6 +13,13 @@ What dee writes, all under :func:`dee.systemd.unit_dir` and all carrying
 - ``UNIT`` -> /dev/null for ``keep = "masked"``: it outranks /usr/lib, and
   masks units enabled system-wide in /etc/systemd/user, which a user can't
   disable.  dee removes only masks its state says it made.
+- ``dee.service`` (the daemon, ``dee run daemon``), ``dee.socket`` (its
+  control socket) and, where ``[web] on`` selects the host,
+  ``dee-web.socket`` (the front door's socket and loopback port), on hosts
+  with tunnels or a front door.  dee-always.target wants them.
+
+Outside the unit directory it writes the ssh ``Host`` aliases of tunnels
+that land on this host, to ``[tun] ssh_include`` (``~/.ssh/config.dee``).
 
 dee never runs ``systemctl enable``: that writes symlinks into
 ``~/.config/systemd/user``, which vcsh shares between hosts.  Membership in
@@ -61,6 +68,9 @@ SESSION = "dee-session.target"
 SYNC_PATH = "dee-sync.path"
 SYNC_SERVICE = "dee-sync.service"
 PENDING_SERVICE = "dee-pending.service"
+DAEMON_SERVICE = "dee.service"
+DAEMON_SOCKET = "dee.socket"
+WEB_SOCKET = "dee-web.socket"
 NOTIFY = "dee-notify@"
 ON_FAILURE = f"OnFailure={NOTIFY}%n.service"
 STATE_VERSION = 1
@@ -184,11 +194,66 @@ def sync_units(cfg: Manifest, units: list[Unit], head: str, argv: list[str]) -> 
     }
 
 
+def ipv6_loopback() -> bool:
+    """Whether ::1 can be bound here (systemd fails a socket unit it can't bind)."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+            s.bind(("::1", 0))
+        return True
+    except OSError:
+        return False
+
+
+def daemon_units(cfg: Manifest, host: Host, head: str, argv: list[str]) -> dict[str, str]:
+    """dee.service, dee.socket and (where the front door runs) dee-web.socket; none if the host needs no daemon."""
+    web = cfg.web.runs_on(host)
+    if not (web or cfg.tun.links(host)):
+        return {}
+    run = exec_line([*argv, "--config", str(cfg.path), "--host", host.name, "-l", "info", "run", "daemon"])
+    sockets = [DAEMON_SOCKET] + ([WEB_SOCKET] if web else [])
+    files = {
+        DAEMON_SERVICE: head + "\n[Unit]\nDescription=dee daemon: tunnels, web front door and instances\n"
+        + f"Requires={DAEMON_SOCKET}\n" + "".join(f"After={s}\n" for s in sockets)
+        + (f"Wants={WEB_SOCKET}\n" if web else "") + (f"{ON_FAILURE}\n" if cfg.units.notify.on_failure else "")
+        + f"\n[Service]\nType=notify\nExecStart={run}\nExecReload=/bin/kill -HUP $MAINPID\n"
+        + "Restart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=30\n",
+        DAEMON_SOCKET: head + "\n[Unit]\nDescription=dee daemon control socket\n\n[Socket]\n"
+        + "ListenStream=%t/dee/dee.sock\nSocketMode=0600\nDirectoryMode=0700\nFileDescriptorName=control\n"
+        + f"Service={DAEMON_SERVICE}\n",
+    }
+    if web:
+        listen = "ListenStream=%t/dee/web/front.sock\n"
+        if cfg.web.port:
+            listen += f"ListenStream=127.0.0.1:{cfg.web.port}\n"
+            if ipv6_loopback():
+                listen += f"ListenStream=[::1]:{cfg.web.port}\n"
+        files[WEB_SOCKET] = (head + "\n[Unit]\nDescription=dee web front door (front.sock, loopback port)\n"
+                             + f"\n[Socket]\n{listen}SocketMode=0600\nDirectoryMode=0700\n"
+                             + f"FileDescriptorName=web\nService={DAEMON_SERVICE}\n")  # fmt: skip
+    return files
+
+
+def ssh_include(cfg: Manifest, host: Host) -> tuple[Path, str] | None:
+    """Where the ssh aliases of tunnels landing on ``host`` go, and their text; None for no file."""
+    if not cfg.tun.settings.ssh_include:
+        return None
+    path = Path(cfg.tun.settings.ssh_include).expanduser()
+    blocks = cfg.tun.aliases_on(host)
+    text = (f"{header(cfg.path).rstrip()}\n# The ssh aliases of tunnels that land on {host.name}.  Include it from "
+            "~/.ssh/config,\n# before other Host and Match blocks.\n\n"
+            + "\n\n".join(blocks) + ("\n" if blocks else ""))  # fmt: skip
+    return path, text
+
+
 def generate(cfg: Manifest, host: Host, argv: list[str] | None = None) -> dict[str, str]:
     """The files dee wants in unit_dir() on ``host``: relative path -> content."""
     head = header(cfg.path)
     units = cfg.units.for_host(host)
-    always = [SYNC_PATH] + [u.unit for u in units if u.keep == "always"]
+    daemon = daemon_units(cfg, host, head, argv or dee_argv())
+    always = [SYNC_PATH] + [u for u in (DAEMON_SOCKET, WEB_SOCKET, DAEMON_SERVICE) if u in daemon]
+    always += [u.unit for u in units if u.keep == "always"]
     session = [u.unit for u in units if u.keep == "session"]
     files = {
         ALWAYS: head + "\n[Unit]\nDescription=dee: units kept running on this host\n"
@@ -199,6 +264,7 @@ def generate(cfg: Manifest, host: Host, argv: list[str] | None = None) -> dict[s
         + "".join(f"Wants={u}\n" for u in session),
         f"{SESSION_TARGET}.d/50-dee.conf": head + f"\n[Unit]\nWants={SESSION}\n",
         **sync_units(cfg, units, head, argv or dee_argv()),
+        **daemon,
     }
     notify = cfg.units.notify.on_failure
     for u in units:
@@ -297,13 +363,16 @@ class Plan:
     tool_stop: dict[str, str] = field(default_factory=dict)  # no longer selected -> stop command to run
     tool_forget: list[str] = field(default_factory=list)  # no longer selected (stopped, or nothing to run)
     tool_adopt: dict[str, str | None] = field(default_factory=dict)  # selected and up, not yet remembered
+    ssh_write: tuple[Path, str] | None = None  # the ssh alias include, if it changes
+    ssh_blocked: Path | None = None  # it exists and isn't dee's
+    daemon_changed: bool = False  # dee.service was rewritten while the daemon runs
 
     @property
     def empty(self) -> bool:
         return not (self.write or self.remove or self.stop or self.forget or self.start or self.adopt
                     or self.changed or self.applied or self.mask or self.unmask or self.halt
                     or self.need_reload or self.tool_start or self.tool_stop or self.tool_forget
-                    or self.tool_adopt)  # fmt: skip
+                    or self.tool_adopt or self.ssh_write)  # fmt: skip
 
     def lines(self) -> list[str]:
         out = [f"{'write' if p not in self.existing else 'update'} {self.root / p}" for p in sorted(self.write)]
@@ -322,6 +391,12 @@ class Plan:
         out += [f"start {u}" for u in self.start]
         out += [f"run `{c}` (starts foreign {n})" for n, c in self.tool_start.items()]
         out += [f"run `{c}` (stops foreign {n}, no longer selected)" for n, c in self.tool_stop.items()]
+        if self.ssh_write:
+            out.append(f"write {self.ssh_write[0]}")
+        if self.ssh_blocked:
+            out.append(f"warning: {self.ssh_blocked} exists and wasn't written by dee; not writing the ssh aliases")
+        if self.daemon_changed:
+            out.append(f"note: {DAEMON_SERVICE} changed; it applies from the next `dee restart daemon`")
         out += [f"warning: {u}: no such unit on this host (add its unit file, or deselect it)" for u in self.missing]
         out += [f"warning: {self.root / u} is a real file, not dee's mask; not masking {u}" for u in self.blocked]
         return out
@@ -343,7 +418,8 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
 
     tools = {t.name: t for t in cfg.units.tools_for_host(host)}
     tool_units = [u for t in tools.values() for u in t.units]
-    info: dict[str, UnitInfo] = sysctl.show([*units, *state.units, *tool_units, SESSION_TARGET, SYNC_PATH])
+    own = (DAEMON_SOCKET, WEB_SOCKET, DAEMON_SERVICE)
+    info: dict[str, UnitInfo] = sysctl.show([*units, *state.units, *tool_units, SESSION_TARGET, SYNC_PATH, *own])
     p.session_active = info[SESSION_TARGET].running
     masked = {name for name, u in units.items() if u.keep == "masked"}
     for name in masked:
@@ -363,6 +439,11 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
     p.need_reload = bool(p.write or p.remove or p.mask or p.unmask) or any(info[u].need_reload for u in units)
     if not info[SYNC_PATH].running:
         p.start.append(SYNC_PATH)
+    for name in own:  # the daemon's units: started where wanted, stopped before their files go
+        if name in want and not info[name].running and not info[name].failed:
+            p.start.append(name)
+        elif name not in want and name in have and info[name].running:
+            p.stop.append(name)
 
     for name, rec in state.units.items():
         if name not in units and name not in masked:
@@ -398,7 +479,33 @@ def plan(cfg: Manifest, host: Host, sysctl: Systemctl, state: State, root: Path 
         elif fresh or rec.pending:
             p.changed[name] = u.on_change
     plan_tools(p, tools, info, state)
+    plan_ssh(p, cfg, host)
+    if any(path == DAEMON_SERVICE and path in have for path in p.write) and sysctl.show([DAEMON_SERVICE])[
+            DAEMON_SERVICE].running:  # fmt: skip
+        p.daemon_changed = True
     return p
+
+
+SSH_MARKS = (MARK, "# Generated by ssh-tun")  # a file ssh-tun wrote is taken over
+
+
+def plan_ssh(p: Plan, cfg: Manifest, host: Host) -> None:
+    got = ssh_include(cfg, host)
+    if got is None:
+        return
+    path, text = got
+    try:
+        old = path.read_text()
+    except FileNotFoundError:
+        old = None
+    except OSError:
+        return
+    if old == text or (old is None and not cfg.tun.aliases_on(host)):
+        return
+    if old is not None and not old.startswith(SSH_MARKS):
+        p.ssh_blocked = path
+        return
+    p.ssh_write = (path, text)
 
 
 def plan_tools(p: Plan, tools: dict[str, Tool], info: dict[str, UnitInfo], state: State) -> None:
@@ -517,6 +624,14 @@ def execute(cfg: Manifest, p: Plan, sysctl: Systemctl, state: State, apply_defer
             state.tools[name] = tools[name].stop
     for name, stop in p.tool_adopt.items():
         state.tools[name] = stop
+    if p.ssh_write:
+        path, text = p.ssh_write
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_text(text)
+            out.done.append(f"write {path}")
+        except OSError as e:
+            out.errors.append(f"write {path}: {e}")
 
     for name, u in units.items():
         rec = state.units.get(name)

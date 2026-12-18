@@ -37,7 +37,7 @@ def test_example(example):
     assert spec.units["arbtt"].keep == "session" and spec.units["syncthing"].keep == "always"
     assert spec.units["backup"].unit == "backup.timer" and spec.units["promnesia"].unit == "promnesia.service"
     assert "ExecStart=" in spec.units["syncthing"].dropin
-    assert spec.is_foreign("ssh-tun-pg.haiku.service") and spec.is_foreign("messnet.service")
+    assert spec.is_foreign("messnet.service") and not spec.is_foreign("dee.service")
     assert not spec.is_foreign("syncthing.service")
     names = [u.name for u in spec.for_host(cfg.host("hal")) if u.keep != "masked"]
     assert names == ["syncthing", "emacs-org-mcp", "recoll-index", "backup", "vcsh-fetch"]

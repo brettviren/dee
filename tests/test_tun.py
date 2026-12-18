@@ -1,0 +1,116 @@
+import pytest
+
+from dee import config
+from dee.config import ConfigError, Host
+from dee.select import Selector
+from dee.tun.config import evaluate, expand, listener
+
+
+def cfg_of(text, tmp_path):
+    return config.parse(text, tmp_path / "c.toml")
+
+
+def test_selectors():
+    h = Host("haiku", ["home", "desktop", "seat"])
+    for sel, want in [("home+seat", True), ("work+seat", False), ("home+!laptop", True), ("work, haiku", True),
+                      ("*", True), (["work", "seat"], True), ("!home", False)]:  # fmt: skip
+        assert h.matches(Selector.parse(sel)) == want, sel
+
+
+def test_expressions():
+    names = {"from_id": 3, "to_id": 1, "from": "hokum"}
+    assert evaluate("22000 + 10*to_id + from_id", names, "t") == 22013
+    assert expand("{22000 + from_id}:localhost:{22000}", names, "t") == "22003:localhost:22000"
+    assert expand("{from}", names, "t") == "hokum"
+    for bad in ["__import__('os')", "from_id ** 2", "a.b", "'x'", "1/2", "from + 1"]:
+        with pytest.raises(ConfigError):
+            evaluate(bad, names, "t")
+    with pytest.raises(ConfigError, match="give the host an `id`"):
+        evaluate("to_id", {"to_id": None}, "t")
+
+
+def test_listeners():
+    assert listener("local", "22001:localhost:22000", "t") == "tcp:22001"
+    assert listener("local", "127.0.0.1:22001:localhost:22000", "t") == "tcp:22001"
+    assert listener("local", "[::1]:22001:localhost:22000", "t") == "tcp:22001"
+    assert listener("local", "/run/x.sock:/run/y.sock", "t") == "unix:/run/x.sock"
+    assert listener("local", "8080:/run/y.sock", "t") == "tcp:8080"
+    assert listener("remote", "1080", "t") == "tcp:1080"
+    assert listener("dynamic", "127.0.0.1:1080", "t") == "tcp:1080"
+    for kind, bad in [("local", "x:localhost:1"), ("local", "99999:h:1"), ("local", "1080"), ("local", "a:b:c:d:e")]:
+        with pytest.raises(ConfigError):
+            listener(kind, bad, "t")
+
+
+def test_example(example):
+    cfg = config.load()
+    tun = cfg.tun
+    ports = {(lk.src.name, lk.dst.name): lk.forwards[0][1].split(":")[0]
+             for lk in tun.all_links() if lk.tunnel.name == "sshst"}  # fmt: skip
+    # 22000 + 10*(to_id - 4) + from_id: haiku 1, heather 2 -> hierocles 4, wcgpu0 5
+    assert ports == {("haiku", "hierocles"): "22001", ("haiku", "wcgpu0"): "22011",
+                     ("heather", "hierocles"): "22002", ("heather", "wcgpu0"): "22012"}  # fmt: skip
+    assert tun.collisions() == []
+    assert [lk.name for lk in tun.links(cfg.host("hierocles"))] == []
+    assert [lk.name for lk in tun.links(cfg.host("haiku"))] == [
+        "gitea-home.wcgpu0", "gitea-home.hierocles", "bnl.hierocles", "sshst.wcgpu0", "sshst.hierocles"]
+    assert tun.links(cfg.host("unknown")) == []
+    [block] = tun.aliases_on(cfg.host("wcgpu0"))
+    assert "Host gitea-home\n    HostName localhost\n    Port 2222" in block
+    assert tun.aliases_on(cfg.host("haiku")) == []
+    assert [lk.name for lk in tun.select(["sshst"], cfg.host("haiku"))] == ["sshst.wcgpu0", "sshst.hierocles"]
+    with pytest.raises(ConfigError, match="no tunnel"):
+        tun.select(["nope"], cfg.host("haiku"))
+    with pytest.raises(ConfigError, match="no link from"):
+        tun.select(["bnl"], cfg.host("wcgpu0"))
+
+
+def test_link_ssh_destination_uses_account(tmp_path):
+    cfg = cfg_of('[hosts.a]\n[hosts.w]\naccount = "bv"\n[tunnels.s]\nfrom = "a"\nto = "w"\nlocal = ["1:h:1"]\n', tmp_path)
+    [lk] = cfg.tun.links(cfg.host("a"))
+    from dee.tun import ssh
+
+    assert ssh.tunnel_argv(lk, cfg.tun.settings)[-1] == "bv@w"
+
+
+def test_collisions(tmp_path):
+    cfg = cfg_of("""
+[hosts.a]
+tags = ["home"]
+[hosts.b]
+tags = ["home"]
+[hosts.w]
+[tunnels.git]
+from = "home"
+to = "w"
+remote = ["2222:localhost:22"]
+""", tmp_path)
+    [msg] = cfg.tun.collisions()
+    assert "w: tcp:2222" in msg and "git.w (from a)" in msg and "(from b)" in msg
+
+
+def test_missing_id_is_an_error(tmp_path):
+    with pytest.raises(ConfigError, match="to_id is not set"):
+        cfg_of('[hosts.a]\nid = 1\n[hosts.w]\n[tunnels.s]\nfrom = "a"\nto = "w"\n'
+               'local = ["{22000 + to_id}:localhost:22000"]\n', tmp_path)  # fmt: skip
+
+
+@pytest.mark.parametrize("text,msg", [
+    ("[tun]\nbackoff_min = 1", "at least 5"),
+    ("[tun]\nattempt_gap = 0", "at least 5"),
+    ("[tun]\nbogus = 1", "unknown key"),
+    ("[hosts.a]\nid = 'x'", "id must be an integer"),
+    ("[hosts.a]\n[hosts.b]\n[tunnels.t]\nfrom='a'\nto='b'", "at least one of"),
+    ("[hosts.a]\n[hosts.b]\n[tunnels.t]\nfrom='a'\nto='b'\nlocal=['1:h:1']\nkeep='sometimes'", "keep must be"),
+    ("[hosts.a]\n[hosts.b]\n[tunnels.'a.b']\nfrom='a'\nto='b'\nlocal=['1:h:1']", "names may only"),
+    ("[hosts.a]\n[hosts.b]\n[tunnels.t]\nfrom='a'\nto='b'\nlocal=['1:h:1']\nvars={p='open(1)'}", "only integers"),
+    ("[hosts.a]\n[tunnels.t]\nfrom='a'\nto='nowhere'\nlocal=['1:h:1']", "not a declared host or tag"),
+])  # fmt: skip
+def test_bad_configs(tmp_path, text, msg):
+    with pytest.raises(ConfigError, match=msg):
+        cfg_of(text, tmp_path)
+
+
+def test_host_aliases(tmp_path):
+    cfg = cfg_of('[hosts.a]\naliases = ["a2"]\n', tmp_path)
+    assert cfg.host("a2").name == "a" and cfg.host("a2").declared

@@ -77,7 +77,7 @@ def test_cli_status_offline_exit(tmp_path, monkeypatch):
     p = tmp_path / "config.toml"
     p.write_text('[hosts.haiku]\n[hosts.wcgpu0]\naccount = "bviren"\n[units.syncthing]\non = "*"\n')
     monkeypatch.setattr(Ctx, "systemctl_for", lambda self, h: Systemctl(runner=remote_runner([], offline=True)))
-    r = CliRunner().invoke(cli, ["status", "--all"])
+    r = CliRunner().invoke(cli, ["status", "unit", "--all"])
     assert r.exit_code == 1 and "haiku (haiku): offline" in r.output and "wcgpu0 (bviren@wcgpu0): offline" in r.output
 
 

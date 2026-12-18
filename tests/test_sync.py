@@ -251,17 +251,17 @@ def invoke(*args, code=0):
 
 
 def test_cli_diff_sync_status(cli_fake):
-    assert "start syncthing.service" in invoke("diff", code=1)
-    assert "start backup.timer" in invoke("sync", "--dry-run")
+    assert "start syncthing.service" in invoke("sync", "-n", code=1)
+    assert "start backup.timer" in invoke("sync", "--dry-run", code=1)
     assert not (root() / "dee-always.target").exists()
     assert "start syncthing.service" in invoke("sync")
-    assert "up to date" in invoke("diff")
+    assert "up to date" in invoke("sync", "-n")
     assert invoke("sync") == ""
-    out = invoke("status")
+    out = invoke("status", "units")
     assert "graphical session inactive" in out
     assert any(ln.split()[:4] == ["syncthing", "syncthing.service", "always", "active/running"]
                for ln in out.splitlines())  # fmt: skip
-    assert "nothing pending" in invoke("apply", "--pending")
+    assert "nothing pending" in invoke("restart", "unit", "--pending")
 
 
 def test_cli_refuses_undeclared_host(cli_fake):
@@ -541,5 +541,5 @@ def test_foreign_tool_shown_in_diff(tmp_path, cli_fake):
     path.write_text(
         path.read_text() + '\n[foreign.myweb]\non = "haiku"\nunits = ["myweb-sync.timer"]\nstart = "true"\n'
     )
-    assert "run `true` (starts foreign myweb)" in invoke("diff", code=1)
-    assert "foreign myweb" in invoke("show")
+    assert "run `true` (starts foreign myweb)" in invoke("sync", "-n", code=1)
+    assert "foreign myweb" in invoke("list", "unit")
