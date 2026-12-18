@@ -16,7 +16,7 @@ dee is a Python package (src layout, `uv`, Click). The design is in `plan.md` (s
 uv sync                  # after pyproject.toml changes
 uv run pytest            # tests in tests/
 uv run ruff check        # lint (ruff format for formatting; line length 120)
-uv run dee --config examples/config.toml show HOST
+uv run dee --config examples/config.toml show host HOST
 ```
 
 Layering: `dee.config` (manifest: hosts, tags, accounts, ids, aliases), `dee.select` (selector grammar `a+b`, `!a`, `a,b`, `*`), `dee.fleet` (ssh fan-out) and `dee.paths` are the general core. Domain-specific manifest sections live in their own modules — `dee.units` owns `[units]`, `[overrides]`, `[foreign]`, `[notify]` for systemd user units; `dee.tun.config` owns `[tun]` and `[tunnels]` (ssh tunnels, formerly ssh-tun); `dee.web.config` owns `[web]` (front door, services, instances, formerly web-ui). `dee.systemd` is the only place that runs `systemctl --user` for sync (tests replace it with `FakeSystemctl` in `tests/test_sync.py`); `dee.sync` computes a `Plan` (pure apart from reading systemd and files) and `execute`s it. dee writes only under `~/.local/share/systemd/user` (`$DEE_UNIT_DIR`), `~/.local/state/dee` (`$DEE_STATE_DIR`), `$XDG_RUNTIME_DIR/dee` and the ssh alias include (`[tun] ssh_include`), never `systemctl enable` (that writes into the vcsh-tracked `~/.config/systemd/user`).
