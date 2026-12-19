@@ -115,3 +115,35 @@ def test_bad_configs(tmp_path, text, msg):
 def test_host_aliases(tmp_path):
     cfg = cfg_of('[hosts.a]\naliases = ["a2"]\n', tmp_path)
     assert cfg.host("a2").name == "a" and cfg.host("a2").declared
+
+
+def test_low_local_ports(tmp_path, monkeypatch):
+    from dee.tun import ssh
+
+    monkeypatch.setattr(ssh, "unprivileged_port_start", lambda: 1024)
+    cfg = cfg_of('[hosts.a]\n[hosts.w]\n[tunnels.b]\nfrom = "a"\nto = "w"\n'
+                 'local = ["127.0.0.2:443:x:443", "8443:x:443"]\nremote = ["80:localhost:80"]\n', tmp_path)  # fmt: skip
+    [link] = cfg.tun.links(cfg.host("a"))
+    assert ssh.low_local_ports(link) == [443]
+
+
+@pytest.mark.parametrize("raw,ok", [
+    (bytes.fromhex("01000002" "00040000" "00000000" "00000000" "00000000"), True),  # cap_net_bind_service=ep
+    (bytes.fromhex("00000002" "00040000" "00000000" "00000000" "00000000"), False),  # =p, not effective
+    (bytes.fromhex("01000002" "00100000" "00000000" "00000000" "00000000"), False),  # cap_net_raw=ep
+    (None, False),
+])  # fmt: skip
+def test_can_bind_low_reads_file_caps(monkeypatch, raw, ok):
+    from dee.tun import ssh
+
+    def getxattr(path, name):
+        if raw is None:
+            raise OSError(61, "No data available")
+        return raw
+
+    monkeypatch.setattr(ssh.os, "getxattr", getxattr)
+    monkeypatch.setattr(ssh.os, "geteuid", lambda: 1000)
+    assert ssh.can_bind_low("/usr/bin/ssh") == (ok, "/usr/bin/ssh")
+    monkeypatch.setattr(ssh, "unprivileged_port_start", lambda: 1024)
+    hint = ssh.low_port_hint([443], "/usr/bin/ssh")
+    assert ("setcap cap_net_bind_service=+ep /usr/bin/ssh" in hint) is not ok

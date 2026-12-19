@@ -30,6 +30,8 @@ case "$(cat "$FAKE/mode")" in
                echo 'Error: remote port forwarding failed for listen port 22001' >&2; exit 255;;
   local-fail)  echo 'bind [127.0.0.1]:22001: Address already in use' >&2
                echo 'channel_setup_fwd_listener_tcpip: cannot listen to port: 22001' >&2; exit 255;;
+  local-denied) echo 'bind [127.0.0.2]:443: Permission denied' >&2
+               echo 'channel_setup_fwd_listener_tcpip: cannot listen to port: 443' >&2; exit 255;;
   *)           echo 'ssh: connect to host w port 22: Connection refused' >&2; exit 255;;
 esac
 """  # noqa: E501
@@ -159,6 +161,14 @@ def test_local_port_busy_explained(fake, caplog):
     (fake / "mode").write_text("local-fail")
     run_for(0.15)
     assert "couldn't listen on local port(s) 22001" in caplog.text
+
+
+def test_local_port_denied_explained(fake, caplog, monkeypatch):
+    monkeypatch.setattr(supervise.ssh, "low_port_hint", lambda ports, cmd: f"below 1024: {ports}")
+    (fake / "mode").write_text("local-denied")
+    run_for(0.15)
+    assert "couldn't listen on local port(s) 443 (permission denied: below 1024: [443])" in caplog.text
+    assert "in use" not in caplog.text
 
 
 def test_removed_link_stops(fake):

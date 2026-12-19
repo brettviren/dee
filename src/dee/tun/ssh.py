@@ -6,6 +6,8 @@ import functools
 import logging
 import os
 import re
+import shutil
+import struct
 import subprocess
 from pathlib import Path
 
@@ -35,6 +37,59 @@ def version(ssh: str = "ssh") -> tuple[int, int]:
         return (0, 0)
     m = re.search(r"OpenSSH_(\d+)\.(\d+)", out)
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+CAP_NET_BIND_SERVICE = 10
+
+
+def unprivileged_port_start() -> int:
+    """The lowest port a process without CAP_NET_BIND_SERVICE may bind."""
+    try:
+        return int(Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text())
+    except (OSError, ValueError):
+        return 1024
+
+
+def low_local_ports(link: Link) -> list[int]:
+    """The local TCP ports of ``link`` that need privilege to bind."""
+    start = unprivileged_port_start()
+    ports = [int(lis[4:]) for host, lis in link.listeners() if host == link.src.name and lis.startswith("tcp:")]
+    return sorted(p for p in ports if p < start)
+
+
+def file_caps(path: str) -> tuple[int, bool] | None:
+    """The permitted capability bits of an executable and whether they are effective, or None if it has none."""
+    try:
+        raw = os.getxattr(path, "security.capability")
+    except OSError:
+        return None
+    if len(raw) < 8:
+        return None
+    magic, low = struct.unpack_from("<II", raw)
+    high = struct.unpack_from("<I", raw, 12)[0] if len(raw) >= 16 else 0
+    return low | high << 32, bool(magic & 1)
+
+
+def can_bind_low(ssh: str = "ssh") -> tuple[bool, str]:
+    """Whether ``ssh`` can bind privileged ports, and its resolved path."""
+    path = shutil.which(ssh) or ssh
+    path = os.path.realpath(path)
+    if os.geteuid() == 0:
+        return True, path
+    caps = file_caps(path)
+    return bool(caps and caps[1] and caps[0] >> CAP_NET_BIND_SERVICE & 1), path
+
+
+def low_port_hint(ports: list[int], ssh: str = "ssh") -> str:
+    """Why binding ``ports`` locally was (or will be) refused, and what fixes it."""
+    start = unprivileged_port_start()
+    if not any(p < start for p in ports):
+        return "refused by the system"
+    ok, path = can_bind_low(ssh)
+    if ok:
+        return f"ports below {start} need CAP_NET_BIND_SERVICE, which {path} has; something else refused it"
+    return (f"ports below {start} need CAP_NET_BIND_SERVICE and {path} lacks it (an upgrade of ssh drops it): "
+            f"`sudo setcap cap_net_bind_service=+ep {path}`, or use a local port of {start} or more")  # fmt: skip
 
 
 def tag_args(settings: Settings, tag: str) -> list[str]:

@@ -67,3 +67,16 @@ def test_bad_config(tmp_path):
 
 def test_missing_config():
     assert "no such file" in run("list", "hosts", code=1).output
+
+
+def test_tun_status_moves_reasons_below_the_table(capsys):
+    from dee.cli import _print_tun
+
+    up = {"link": "a.w", "keep": "always", "state": "up 1d", "forwards": ["-L 1:x:1"]}
+    down = {"link": "b.w", "keep": "session", "state": "retry in 1m: couldn't listen on local port(s) 443 (why)",
+            "forwards": ["-L 127.0.0.2:443:x:443"]}
+    _print_tun({"session": True, "tunnels": [up, down, {**down, "link": "c.w", "state": "stopped: gone"}]})
+    out = capsys.readouterr().out.splitlines()
+    assert out[2].split()[:3] == ["a.w", "always", "up"]
+    assert out[3].split()[:3] == ["b.w", "session", "[0]"] and out[4].split()[2] == "[1]"
+    assert out[5:] == ["[0] retry in 1m: couldn't listen on local port(s) 443 (why)", "[1] stopped: gone"]

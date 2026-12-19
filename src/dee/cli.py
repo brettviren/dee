@@ -550,13 +550,20 @@ def _print_daemon(st: dict | None) -> bool:
 
 def _print_tun(st: dict) -> None:
     rows = [["LINK", "KEEP", "STATE", "FORWARDS"]]
+    notes: list[str] = []  # a state with a reason ("retry in 2m: why") is too long for the table
     for t in st["tunnels"]:
-        rows.append([t["link"], t["keep"], t["state"][:60], " ".join(t["forwards"])])
+        state = t["state"]
+        if ": " in state:
+            notes.append(f"[{len(notes)}] {state}")
+            state = f"[{len(notes) - 1}]"
+        rows.append([t["link"], t["keep"], state, " ".join(t["forwards"])])
     if len(rows) == 1:
         click.echo("tunnels: none")
     else:
         click.echo(f"tunnels (graphical session {'active' if st['session'] else 'inactive'}):")
         _table(rows)
+        for n in notes:
+            click.echo(n)
 
 
 def _print_web(st: dict) -> None:
@@ -664,6 +671,11 @@ def check_cmd(c: Ctx) -> None:
         say(v >= (9, 4) or None, f"OpenSSH {v[0]}.{v[1]}" + ("" if v >= (9, 4) else
             " (before 9.4: no -P tag, so `Match tagged dee-tun*` won't apply)"))  # fmt: skip
     for lk in cfg.tun.links(here):
+        if low := ssh.low_local_ports(lk):
+            ok, _ = ssh.can_bind_low(cfg.tun.settings.ssh)
+            ports = ", ".join(map(str, low))
+            say(ok or False, f"{lk.name}: ssh can listen on local port(s) {ports}" if ok else
+                f"{lk.name}: local port(s) {ports}: {ssh.low_port_hint(low, cfg.tun.settings.ssh)}")  # fmt: skip
         extra = ssh.config_forwards(cfg.tun.settings, lk.dst, ssh.tag(lk))
         say(not extra, f"{lk.name}: " + ("ssh config adds no forwards of its own" if not extra else
             "your ssh config adds forwards to it, which can make it fail: " + "; ".join(extra)))  # fmt: skip

@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 
 _REMOTE_FAIL = re.compile(r"remote port forwarding failed for listen port (\d+)")
 _LOCAL_FAIL = re.compile(r"(?:bind \[?[^\]]*\]?:(\d+): Address already in use|cannot listen to port: (\d+))")
+_LOCAL_DENIED = re.compile(r"bind \[?[^\]]*\]?:(\d+): Permission denied")
 
 # What a supervisor runs: the settings and link to use now, or None when the
 # link is no longer configured (the supervisor then stops).  May raise ConfigError.
@@ -88,6 +89,7 @@ class Attempt:
     connected: bool = False
     stale_remote: set[int] = field(default_factory=set)
     busy_local: set[int] = field(default_factory=set)
+    denied_local: set[int] = field(default_factory=set)
     last_line: str = ""
 
 
@@ -264,6 +266,9 @@ class Supervisor:
                         self.log.warning("your ssh config adds forwards to every connection to %s, this tunnel's "
                                          "too, and they will make it fail if another session holds them: %s",
                                          link.dst.destination, "; ".join(extra))  # fmt: skip
+                    if (low := ssh.low_local_ports(link)) and not ssh.can_bind_low(s.ssh)[0]:
+                        self.log.warning("local port(s) %s: %s", ", ".join(map(str, low)),
+                                         ssh.low_port_hint(low, s.ssh))  # fmt: skip
                 self._set(state="waiting", detail="for the attempt gate")
                 gate(max(s.attempt_gap, FLOOR) * self.scale, self.gate_path, self._stop)
                 if self._stop.is_set():
@@ -284,7 +289,7 @@ class Supervisor:
                 failures = 0 if att.uptime >= s.stable_after * self.scale else failures
                 failures += 1
                 delay = min(s.backoff_min * s.backoff_factor ** (failures - 1), s.backoff_max)
-                why = self._explain(att, link)
+                why = self._explain(att, s, link)
                 if att.stale_remote and link.tunnel.reclaim:
                     ports = sorted(p for p in att.stale_remote if p in link.remote_ports())
                     if ports:
@@ -340,7 +345,9 @@ class Supervisor:
                 continue
             if m := _REMOTE_FAIL.search(line):
                 att.stale_remote.add(int(m.group(1)))
-            if m := _LOCAL_FAIL.search(line):
+            if m := _LOCAL_DENIED.search(line):
+                att.denied_local.add(int(m.group(1)))
+            elif m := _LOCAL_FAIL.search(line):
                 att.busy_local.add(int(m.group(1) or m.group(2)))
             if line.startswith("debug"):
                 self.log.debug("ssh: %s", line)
@@ -354,11 +361,16 @@ class Supervisor:
             self.live = None
         return att
 
-    def _explain(self, att: Attempt, link: Link) -> str:
+    def _explain(self, att: Attempt, s: Settings, link: Link) -> str:
         if att.stale_remote:
             return f"couldn't listen on its remote port(s) {sorted(att.stale_remote)} (in use there)"
-        if att.busy_local:
-            return f"couldn't listen on local port(s) {'; '.join(busy_local(att.busy_local, self.spec(), link))}"
+        why = []
+        if denied := sorted(att.denied_local):
+            why.append(f"{', '.join(map(str, denied))} (permission denied: {ssh.low_port_hint(denied, s.ssh)})")
+        if busy := att.busy_local - att.denied_local:
+            why += busy_local(busy, self.spec(), link)
+        if why:
+            return f"couldn't listen on local port(s) {'; '.join(why)}"
         up = f" after {dur(att.uptime)} up" if att.connected else ""
         last = f": {att.last_line}" if att.last_line else ""
         return f"exited ({att.rc}){up}{last}"
