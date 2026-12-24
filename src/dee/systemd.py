@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 ACTIVE = ("active", "activating", "reloading", "deactivating", "refreshing")
 SHOW_PROPS = ("Id", "LoadState", "ActiveState", "SubState", "UnitFileState", "NeedDaemonReload", "FragmentPath",
-              "ActiveEnterTimestamp", "ExecStart")
+              "ActiveEnterTimestamp", "ExecStart", "ConditionResult")
 EXEC_PATH_RE = re.compile(r"\bpath=([^ ;]+)")
 SESSION_TARGET = "graphical-session.target"
 
@@ -76,6 +76,7 @@ class UnitInfo:
     fragment: str = ""
     since: float | None = None  # when it last became active (epoch seconds)
     exec_path: str = ""  # the first ExecStart= program
+    condition_unmet: bool = False  # its last start was skipped: a Condition*= failed
 
     @property
     def binary_newer(self) -> bool:
@@ -117,10 +118,16 @@ def parse_show(text: str, names: Sequence[str]) -> dict[str, UnitInfo]:
         out[name] = UnitInfo(name, b.get("LoadState", "not-found"), b.get("ActiveState", "inactive"),
                              b.get("SubState", "dead"), b.get("UnitFileState", ""),
                              b.get("NeedDaemonReload") == "yes", b.get("FragmentPath", ""),
-                             unix_time(b.get("ActiveEnterTimestamp", "")), m.group(1) if m else "")  # fmt: skip
+                             unix_time(b.get("ActiveEnterTimestamp", "")), m.group(1) if m else "",
+                             b.get("ConditionResult") == "no")  # fmt: skip
     for name in names:
         out.setdefault(name, UnitInfo(name))
     return out
+
+
+def conditions(text: str) -> list[str]:
+    """The Condition*= lines of a unit's files (``systemctl cat`` text)."""
+    return [ln.strip() for ln in text.splitlines() if ln.strip().startswith("Condition") and "=" in ln]
 
 
 def unix_time(value: str) -> float | None:

@@ -25,7 +25,7 @@ from dee import survey as survey_mod
 from dee import sync as sync_mod
 from dee.config import ENV_CONFIG, ENV_HOST, ConfigError, Host, Manifest
 from dee.daemon import client
-from dee.systemd import Systemctl
+from dee.systemd import Systemctl, conditions
 
 log = logging.getLogger(__name__)
 LEVELS = ("debug", "info", "warning", "error", "critical")
@@ -846,6 +846,11 @@ def _systemctl_units(c: Ctx, verb: str, names: tuple[str, ...]) -> None:
         if r.returncode:
             bad = True
             click.echo(f"error: {verb} {unit}: {(r.stderr or r.stdout).strip()}", err=True)
+        elif verb != "stop" and (info := sysctl.show([unit])[unit]).condition_unmet and not info.running:
+            # systemctl exits 0 when a condition skips the start
+            bad = True
+            unmet = "; ".join(conditions(sysctl.cat(unit))) or "see `systemctl --user status`"
+            click.echo(f"error: {verb} {unit}: not started, a condition is not met: {unmet}", err=True)
         else:
             click.echo(f"{verb} {unit}")
     if bad:

@@ -59,6 +59,7 @@ class FakeSystemctl:
         self.units[SESSION_TARGET] = UnitInfo(SESSION_TARGET, "loaded", "active" if session else "inactive")
         self.text = {u: f"# {u}\n" for u in units}
         self.calls = []
+        self.unmet = set()  # units whose Condition*= fails: start/restart skip them
 
     def run(self, *args, check=True):
         self.calls.append(args)
@@ -70,7 +71,9 @@ class FakeSystemctl:
         for n in names:
             if n not in self.units:
                 return subprocess.CompletedProcess(args, 5, "", f"Unit {n} not found.")
-            if verb in ("start", "restart") or (verb == "try-restart" and self.units[n].running):
+            if verb in ("start", "restart") and n in self.unmet:
+                self.units[n].condition_unmet = True
+            elif verb in ("start", "restart") or (verb == "try-restart" and self.units[n].running):
                 self.units[n].active, self.units[n].sub = "active", "running"
                 self.units[n].since = time.time()
             elif verb == "stop":
@@ -264,6 +267,15 @@ def test_cli_diff_sync_status(cli_fake):
     assert any(ln.split()[:4] == ["syncthing", "syncthing.service", "always", "active/running"]
                for ln in out.splitlines())  # fmt: skip
     assert "nothing pending" in invoke("restart", "unit", "--pending")
+
+
+def test_cli_start_skipped_by_condition(cli_fake):
+    cli_fake.unmet.add("syncthing.service")
+    cli_fake.text["syncthing.service"] = "[Unit]\nConditionPathExists=%h/.config/syncthing/config.xml\n"
+    r = CliRunner().invoke(cli, ["restart", "unit", "syncthing"])
+    assert r.exit_code == 1
+    assert "not started, a condition is not met: ConditionPathExists=%h/.config/syncthing/config.xml" in r.output
+    assert "restart backup.timer" in invoke("restart", "unit", "backup")
 
 
 def test_cli_refuses_undeclared_host(cli_fake):
