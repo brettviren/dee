@@ -1,7 +1,7 @@
 """The ``dee`` command line: ``dee VERB [KIND] [ARGS]``, thin wrappers over the library and the daemon.
 
 Verbs: list, show, status, check, start, stop, restart, run, sync, install,
-logs, add, remove, edit, draw, survey.  Kinds: host, unit, tun, web, daemon.
+logs, add, remove, edit, draw, survey, completions.  Kinds: host, unit, tun, web, daemon.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from dee import notify as notify_mod
 from dee import status as status_mod
 from dee import survey as survey_mod
 from dee import sync as sync_mod
+from dee.completions import add_completions
 from dee.config import ENV_CONFIG, ENV_HOST, ConfigError, Host, Manifest
 from dee.daemon import client
 from dee.systemd import Systemctl, conditions
@@ -1420,6 +1421,9 @@ def survey_cmd(c: Ctx, hosts: tuple[str, ...], all_hosts: bool, long_: bool) -> 
         else:
             rows.append([sv.host.name, *(sv.get(k) for _, k in survey_mod.COLUMNS)])
     _table(rows)
+
+
+add_completions(cli, "dee")
 
 
 def main() -> None:

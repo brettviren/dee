@@ -130,6 +130,23 @@ takes =-h=.
 | edit    | the manifest, in =$EDITOR=, then check it               |                                        |
 | draw    | the tunnels, with GraphViz                              | =dee draw -o tunnels.pdf -g home,work= |
 | survey  | what other accounts have for user services             | =dee survey -a=                        |
+| completions | shell completion code, see below                    | =dee completions -i=                   |
+
+** Shell completion
+
+#+begin_src sh
+dee completions                  # print code for the current shell
+dee completions -s fish          # ... for a given shell (bash, zsh, fish, powershell)
+dee completions -i               # install it where the shell finds it
+dee completions -s zsh -o ~/.zfunc/_dee
+#+end_src
+
+=-i/--install= writes
+=~/.local/share/bash-completion/completions/dee= (bash, needs the
+bash-completion package) or =~/.config/fish/completions/dee.fish= (fish) and
+prints the path.  For zsh and PowerShell use =-o/--output=; for zsh, put
+=fpath+=~/.zfunc= before =compinit= in =~/.zshrc=.  An existing file is only
+overwritten with =-f/--force=.
 
 * The daemon
 
