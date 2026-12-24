@@ -80,6 +80,14 @@ def test_manifest_change_stops_removed_link(daemon, fake):  # noqa: F811
     assert "other.w" in daemon.tunnels.sups
 
 
+def test_hosts_file_change_is_noticed(daemon, tmp_path):
+    (tmp_path / "hosts.toml").write_text('[hosts.third]\n')
+    assert call("reload") is True and "third" in daemon.manifest.hosts
+    (tmp_path / "hosts.toml").write_text("[hosts")  # broken: the good one stays in use
+    call("reload")
+    assert "third" in daemon.manifest.hosts
+
+
 def test_unknown_and_bad_requests(daemon):
     with pytest.raises(client.DaemonError, match="unknown request"):
         call("nope")

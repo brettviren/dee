@@ -2,9 +2,10 @@
 
 Each host starts the tunnels whose ``from`` selector matches it.  A rule
 and one destination host make a *link*, ``TUNNEL.HOST``: one ssh process,
-kept up by the dee daemon.
+kept up by the dee daemon.  ``[[override]]`` and ``[[exclude]]`` can single out
+links by ``from`` and ``to``.
 
-    [hosts.haiku]
+    [hosts.haiku]                   # in hosts.toml
     tags = ["home", "desktop", "seat"]
     id = 1                          # for port arithmetic, see vars
 
@@ -26,14 +27,26 @@ import ast
 import hashlib
 import operator
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from dee.config import ConfigError, Host, selector
-from dee.select import NAME_RE, Selector
+from teli import Entity, Field, Kind, Model
 
-SECTIONS = ("tun", "tunnels")
-KEEPS = ("always", "session", "manual")
-KINDS = (("local", "-L"), ("remote", "-R"), ("dynamic", "-D"))
+from dee.config import NAMES, ConfigError, Host, text
+
+FORWARDS = (("local", "-L"), ("remote", "-R"), ("dynamic", "-D"))
+KINDS = (
+    Kind("tunnels", roles={"from": "hosts", "to": "hosts"}, names=NAMES, fields={
+        "keep": Field(default="manual", choices=("always", "session", "manual")),
+        "description": Field(object, ""),
+        **{kind: Field(list, []) for kind, _ in FORWARDS},
+        "vars": Field(dict, {}),
+        "reclaim": bool,  # default: as [tun] says
+        "ssh_options": Field(list, []),
+        "alias": dict,
+    }),
+)  # fmt: skip
+SETTINGS = ("tun",)
 # No setting can make dee try to connect more often than this, on any
 # link or across all of them: bursts of failed ssh logins get the client's
 # whole network blocked by some sites' intrusion detection.
@@ -205,8 +218,8 @@ class Alias:
 @dataclass
 class Tunnel:
     name: str
-    src: Selector
-    dst: Selector
+    src: str  # selectors, as written
+    dst: str
     keep: str = "manual"
     description: str = ""
     local: list[str] = field(default_factory=list)
@@ -218,62 +231,27 @@ class Tunnel:
     alias: Alias | None = None
 
     @classmethod
-    def from_dict(cls, name: str, d: dict, settings: Settings, hosts: dict[str, Host] | None = None) -> Tunnel:
-        where = f"[tunnels.{name}]"
-        if not NAME_RE.match(name):
-            raise ConfigError(f"{where}: names may only use letters, digits, - and _")
-        if not isinstance(d, dict):
-            raise ConfigError(f"{where}: expected a table")
-        known = {"from", "to", "keep", "description", "local", "remote", "dynamic", "vars", "reclaim",
-                 "ssh_options", "alias"}  # fmt: skip
-        if unknown := set(d) - known:
-            raise ConfigError(f"{where}: unknown keys {sorted(unknown)}")
-        for k in ("from", "to"):
-            if k not in d:
-                raise ConfigError(f"{where}: needs `{k}`")
-        keep = d.get("keep", "manual")
-        if keep is True:
-            keep = "always"
-        elif keep is False:
-            keep = "manual"
-        if keep not in KEEPS:
-            raise ConfigError(f"{where}: keep must be one of {', '.join(KEEPS)}")
-        lists = {}
-        for k in ("local", "remote", "dynamic", "ssh_options"):
-            v = d.get(k, [])
-            if isinstance(v, str):
-                v = [v]
-            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
-                raise ConfigError(f"{where}: {k} must be a list of strings")
-            lists[k] = v
-        if not (lists["local"] or lists["remote"] or lists["dynamic"]):
+    def of(cls, e: Entity, v: Mapping, settings: Settings) -> Tunnel:
+        """A tunnel with the values ``v``: the entity's own, or those of one of its links."""
+        where = f"[tunnels.{e.name}]"
+        if not any(v[kind] for kind, _ in FORWARDS):
             raise ConfigError(f"{where}: give at least one of local, remote, dynamic")
-        vars_ = d.get("vars", {})
-        if not isinstance(vars_, dict):
-            raise ConfigError(f"{where}: vars must be a table of expressions")
-        vars_ = {k: str(v) for k, v in vars_.items()}
-        for k, v in vars_.items():
+        vars_ = {k: str(x) for k, x in v["vars"].items()}
+        for k, x in vars_.items():
             if not k.isidentifier():
                 raise ConfigError(f"{where}: bad var name {k!r}")
-            check_expr(v, f"{where} vars.{k}")
-        reclaim = d.get("reclaim", settings.reclaim)
-        if not isinstance(reclaim, bool):
-            raise ConfigError(f"{where}: reclaim must be true or false")
-        alias = None
-        if "alias" in d:
-            if not isinstance(d["alias"], dict):
-                raise ConfigError(f"{where}: alias must be a table")
-            alias = Alias.from_dict(d["alias"], f"{where} alias", bool(lists["remote"]))
-        return cls(name, selector(d["from"], f"{where} from", hosts), selector(d["to"], f"{where} to", hosts),
-                   keep, str(d.get("description", "")), lists["local"], lists["remote"], lists["dynamic"],
-                   vars_, reclaim, lists["ssh_options"], alias)  # fmt: skip
+            check_expr(x, f"{where} vars.{k}")
+        alias = Alias.from_dict(v["alias"], f"{where} alias", bool(v["remote"])) if v["alias"] is not None else None
+        return cls(e.name, text(e["from"]), text(e["to"]), v["keep"], str(v["description"]), v["local"], v["remote"],
+                   v["dynamic"], vars_, settings.reclaim if v["reclaim"] is None else v["reclaim"],
+                   v["ssh_options"], alias)  # fmt: skip
 
 
 @dataclass
 class Link:
     """One tunnel rule between two hosts: one ssh process, run on ``src``."""
 
-    tunnel: Tunnel
+    tunnel: Tunnel  # with the values that hold between these two
     src: Host
     dst: Host
     forwards: list[tuple[str, str]]  # (kind, expanded spec)
@@ -288,7 +266,7 @@ class Link:
         return self.tunnel.keep
 
     def forward_args(self) -> list[str]:
-        flags = dict(KINDS)
+        flags = dict(FORWARDS)
         return [a for kind, spec in self.forwards for a in (flags[kind], spec)]
 
     def listeners(self) -> list[tuple[str, str]]:
@@ -329,20 +307,14 @@ class TunSpec:
     settings: Settings
     hosts: dict[str, Host]
     tunnels: dict[str, Tunnel]
+    links_from: dict[str, list[Link]]  # by host
 
-    def links(self, src: Host, tunnel: str | None = None) -> list[Link]:
+    def links(self, src: Host) -> list[Link]:
         """The links ``src`` runs, in config order."""
-        out = []
-        for t in self.tunnels.values():
-            if tunnel and t.name != tunnel or not src.matches(t.src):
-                continue
-            for dst in self.hosts.values():
-                if dst.name != src.name and dst.matches(t.dst):
-                    out.append(self._link(t, src, dst))
-        return out
+        return self.links_from.get(src.name, [])
 
     def all_links(self) -> list[Link]:
-        return [lk for h in self.hosts.values() for lk in self.links(h)]
+        return [lk for links in self.links_from.values() for lk in links]
 
     def link(self, name: str, src: Host) -> Link:
         for lk in self.links(src):
@@ -362,19 +334,6 @@ class TunSpec:
                 raise ConfigError(f"no tunnel {n!r}; see `dee list tun`")
             out += [lk for lk in hit if lk not in out]
         return out
-
-    def _link(self, t: Tunnel, src: Host, dst: Host) -> Link:
-        where = f"[tunnels.{t.name}] from {src.name} to {dst.name}"
-        names: dict = {"from": src.name, "to": dst.name, "from_id": src.id, "to_id": dst.id}
-        for k, expr in t.vars.items():
-            names[k] = evaluate(expr, names, f"{where}: vars.{k}")
-        forwards = []
-        for kind, _ in KINDS:
-            for spec in getattr(t, kind):
-                s = expand(spec, names, where)
-                listener(kind, s, where)
-                forwards.append((kind, s))
-        return Link(t, src, dst, forwards, names)
 
     def collisions(self) -> list[str]:
         """Two links that would listen on the same port or socket of one host."""
@@ -403,16 +362,29 @@ class TunSpec:
         return blocks
 
 
-def parse(data: dict, hosts: dict[str, Host]) -> TunSpec:
-    """The tunnel sections of a parsed manifest, checked against its hosts."""
-    raw = data.get("tun", {})
+def _link(t: Tunnel, src: Host, dst: Host) -> Link:
+    where = f"[tunnels.{t.name}] from {src.name} to {dst.name}"
+    names: dict = {"from": src.name, "to": dst.name, "from_id": src.id, "to_id": dst.id}
+    for k, expr in t.vars.items():
+        names[k] = evaluate(expr, names, f"{where}: vars.{k}")
+    forwards = []
+    for kind, _ in FORWARDS:
+        for spec in getattr(t, kind):
+            s = expand(spec, names, where)
+            listener(kind, s, where)
+            forwards.append((kind, s))
+    return Link(t, src, dst, forwards, names)
+
+
+def build(model: Model, hosts: dict[str, Host]) -> TunSpec:
+    """The tunnel part of a loaded manifest, with every host's links."""
+    raw = model.settings.get("tun", {})
     if not isinstance(raw, dict):
         raise ConfigError("[tun] must be a table of settings")
     settings = Settings.from_dict(raw)
-    raw = data.get("tunnels", {})
-    if not isinstance(raw, dict):
-        raise ConfigError("[tunnels] must be a table of tables")
-    tunnels = {name: Tunnel.from_dict(name, d, settings, hosts) for name, d in raw.items()}
-    spec = TunSpec(settings, hosts, tunnels)
-    spec.all_links()  # every rule must resolve for every declared host
-    return spec
+    tunnels = {e.name: Tunnel.of(e, e.values, settings) for e in model.entities("tunnels")}
+    links: dict[str, list[Link]] = {name: [] for name in hosts}
+    for p in model.items("tunnels"):
+        src, dst = hosts[str(p.at["from"])], hosts[str(p.at["to"])]
+        links[src.name].append(_link(Tunnel.of(p.entity, p.values, settings), src, dst))
+    return TunSpec(settings, hosts, tunnels, links)

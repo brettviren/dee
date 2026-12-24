@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from dee.config import Host
-from dee.tun.config import KINDS, Link, Settings
+from dee.tun.config import FORWARDS, Link, Settings
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +139,7 @@ def tunnel_argv(link: Link, settings: Settings, control: Path | None = None, for
 
 def forward_op(settings: Settings, control: Path, dst: Host, op: str, kind: str, spec: str) -> str | None:
     """``ssh -O forward|cancel`` one forward on a running tunnel's master.  None if it worked, else why not."""
-    argv = [settings.ssh, "-o", "BatchMode=yes", "-o", f"ControlPath={control}", "-O", op, dict(KINDS)[kind], spec,
+    argv = [settings.ssh, "-o", "BatchMode=yes", "-o", f"ControlPath={control}", "-O", op, dict(FORWARDS)[kind], spec,
             dst.destination]  # fmt: skip
     log.debug("running %s", argv)
     try:

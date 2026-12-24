@@ -1,11 +1,12 @@
-"""Changing the config file from the command line, keeping your comments and layout."""
+"""Changing the manifest or the hosts file from the command line, keeping your comments and layout."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
+import teli
 import tomlkit
+from teli.hosts import default_path as hosts_path
 from tomlkit.items import Table
 
 from dee.config import ConfigError, parse
@@ -22,17 +23,17 @@ def load_doc(path: Path) -> tomlkit.TOMLDocument:
 
 
 def save(path: Path, doc: tomlkit.TOMLDocument) -> Config:
-    """Check the edited config, then replace the file (through a symlink, if it is one)."""
-    text = tomlkit.dumps(doc)
-    cfg = parse(text, path)
-    real = path.resolve()
-    real.parent.mkdir(parents=True, exist_ok=True)
-    tmp = real.with_name(f".{real.name}.tmp")
-    tmp.write_text(text)
-    if real.exists():
-        os.chmod(tmp, real.stat().st_mode & 0o7777)
-    tmp.replace(real)
-    return cfg
+    """Check the edited manifest, then replace the file."""
+    made = []
+    teli.save(path, tomlkit.dumps(doc), lambda text: made.append(parse(text, path)))
+    return made[0]
+
+
+def save_hosts(manifest: Path, doc: tomlkit.TOMLDocument) -> Config:
+    """Check that the manifest is good with the edited hosts file, then replace that."""
+    have, made = manifest.read_text() if manifest.exists() else "", []
+    teli.save(hosts_path(), tomlkit.dumps(doc), lambda text: made.append(parse(have, manifest, text)))
+    return made[0]
 
 
 def _super(doc: tomlkit.TOMLDocument, key: str) -> Table:

@@ -38,8 +38,10 @@ on = "home"
 on = "haiku"
 keep = "manual"
 
-[overrides.haiku.backup]
-dropin = '''
+[[override]]
+on = "haiku"
+units = ["backup"]
+host_dropin = '''
 [Timer]
 OnCalendar=04:13
 '''
@@ -478,7 +480,7 @@ def test_dee_argv_prefers_running_script(tmp_path, monkeypatch):
     assert sync.dee_argv()[1:] == ["-m", "dee"]
 
 
-# ---- [foreign.NAME] tools ----------------------------------------------------------------
+# ---- [tools.NAME] -----------------------------------------------------------------------
 
 
 def tool_cfg(tmp_path, on="haiku", stop=True):
@@ -487,9 +489,9 @@ def tool_cfg(tmp_path, on="haiku", stop=True):
     text = (
         MANIFEST
         + f"""
-[foreign.myweb]
+[tools.myweb]
 on = "{on}"
-units = ["myweb-sync.timer"]
+active = ["myweb-sync.timer"]
 start = "echo up >> {marks}/start"
 """
         + (f'stop = "echo down >> {marks}/stop"\n' if stop else "")
@@ -531,7 +533,7 @@ def test_foreign_tool_already_up_is_adopted(tmp_path):
 
 def test_foreign_tool_failure_is_retried_and_failed_unit_left(tmp_path):
     cfg, marks = tool_cfg(tmp_path)
-    cfg.units.tools["myweb"].start = "echo no >&2; exit 3"
+    cfg.units.tools_for_host(cfg.host("haiku"))[0].start = "echo no >&2; exit 3"
     fake = FakeSystemctl(ALL)
     p, out = do_sync(cfg, fake)
     assert out.errors == ["start foreign myweb: `echo no >&2; exit 3` exited 3: no"]
@@ -553,7 +555,7 @@ def test_foreign_tool_without_stop_is_just_forgotten(tmp_path):
 def test_foreign_tool_shown_in_diff(tmp_path, cli_fake):
     path = tmp_path / "config.toml"
     path.write_text(
-        path.read_text() + '\n[foreign.myweb]\non = "haiku"\nunits = ["myweb-sync.timer"]\nstart = "true"\n'
+        path.read_text() + '\n[tools.myweb]\non = "haiku"\nactive = ["myweb-sync.timer"]\nstart = "true"\n'
     )
     assert "run `true` (starts foreign myweb)" in invoke("sync", "-n", code=1)
     assert "foreign myweb" in invoke("list", "unit")

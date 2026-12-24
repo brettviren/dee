@@ -9,7 +9,7 @@ What dee writes, all under :func:`dee.systemd.unit_dir` and all carrying
   ``keep = "session"`` units, and ``graphical-session.target.d/50-dee.conf``.
 - ``UNIT.d/50-dee.conf``: the unit's host-neutral ``dropin``, plus
   ``PartOf=``/``After=graphical-session.target`` for session units.
-- ``UNIT.d/60-dee-host.conf``: the ``[overrides.HOST.UNIT]`` drop-in.
+- ``UNIT.d/60-dee-host.conf``: its ``host_dropin``, which an ``[[override]]`` gives.
 - ``UNIT`` -> /dev/null for ``keep = "masked"``: it outranks /usr/lib, and
   masks units enabled system-wide in /etc/systemd/user, which a user can't
   disable.  dee removes only masks its state says it made.
@@ -25,7 +25,7 @@ dee never runs ``systemctl enable``: that writes symlinks into
 ``~/.config/systemd/user``, which vcsh shares between hosts.  Membership in
 the two targets is the enablement.
 
-A ``[foreign.NAME]`` tool sets up its own units.  Where it is selected and any
+A ``[tools.NAME]`` tool sets up its own units.  Where it is selected and any
 of its units is not active, dee runs its ``start`` command (``sh -c``); where
 it stops being selected after dee ran it, dee runs the ``stop`` command it
 remembered.  Neither writes anything of dee's own.
@@ -56,7 +56,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dee.config import Host, Manifest
+from dee.config import ENV_HOSTS, Host, Manifest
 from dee.systemd import SESSION_TARGET, Systemctl, UnitInfo, unit_dir, unit_file_exists
 from dee.units import Tool, Unit
 
@@ -99,7 +99,7 @@ class Record:
 @dataclass
 class State:
     units: dict[str, Record] = field(default_factory=dict)  # by systemd unit name
-    tools: dict[str, str | None] = field(default_factory=dict)  # [foreign.NAME] dee started -> its stop command
+    tools: dict[str, str | None] = field(default_factory=dict)  # [tools.NAME] dee started -> its stop command
 
     @classmethod
     def load(cls, path: Path | None = None) -> State:
@@ -176,20 +176,29 @@ def spec_path(path: str | Path) -> str:
     return path if path.startswith("%h") else home_spec(str(expand(path)))
 
 
+def service_section(cfg: Manifest, kind: str) -> str:
+    """The start of [Service] in a unit that runs dee, which must find the same hosts file."""
+    usual = cfg.hosts_path == Path.home() / ".config" / "hosts.toml"
+    env = "" if usual else f'Environment="{ENV_HOSTS}={home_spec(str(cfg.hosts_path))}"\n'
+    return f"\n[Service]\nType={kind}\n{env}"
+
+
 def sync_units(cfg: Manifest, units: list[Unit], head: str, argv: list[str]) -> dict[str, str]:
-    """dee-sync.path watches the manifest, ~/.config/systemd/user and every `watch` file; it runs dee sync."""
-    watches = [f"PathChanged={spec_path(cfg.path)}", "PathModified=%h/.config/systemd/user"]
+    """dee-sync.path runs dee sync when the manifest, hosts file, ~/.config/systemd/user or a `watch` file changes."""
+    watches = [f"PathChanged={spec_path(p)}" for p in (cfg.path, cfg.hosts_path)]
+    watches += ["PathModified=%h/.config/systemd/user"]
     watches += [f"PathChanged={spec_path(w)}" for u in units for w in u.watch]
     run = exec_line([*argv, "--config", str(cfg.path), "-l", "info", "sync"])
+    oneshot = service_section(cfg, "oneshot")
     return {
         SYNC_PATH: head + "\n[Unit]\nDescription=dee: sync when the manifest, units or watched files change\n"
         + "\n[Path]\n" + "".join(f"{w}\n" for w in dict.fromkeys(watches)) + f"Unit={SYNC_SERVICE}\n",
         SYNC_SERVICE: head + "\n[Unit]\nDescription=dee sync: make this host's user units match the manifest\n"
-        + (f"{ON_FAILURE}\n" if cfg.units.notify.on_failure else "") + f"\n[Service]\nType=oneshot\nExecStart={run}\n",
-        f"{NOTIFY}.service": head + "\n[Unit]\nDescription=dee: report that %i failed\n\n[Service]\nType=oneshot\n"
+        + (f"{ON_FAILURE}\n" if cfg.units.notify.on_failure else "") + oneshot + f"ExecStart={run}\n",
+        f"{NOTIFY}.service": head + "\n[Unit]\nDescription=dee: report that %i failed\n" + oneshot
         + f"ExecStart={exec_line([*argv, '--config', str(cfg.path), 'notify-failed'])} %i\n",
         PENDING_SERVICE: head + "\n[Unit]\nDescription=dee: apply deferred restarts as the session starts\n"
-        + f"After={SESSION}\n\n[Service]\nType=oneshot\n"
+        + f"After={SESSION}\n" + oneshot
         + f"ExecStart={exec_line([*argv, '--config', str(cfg.path), '-l', 'info', 'restart', 'unit', '--pending'])}\n",
     }
 
@@ -217,7 +226,7 @@ def daemon_units(cfg: Manifest, host: Host, head: str, argv: list[str]) -> dict[
         DAEMON_SERVICE: head + "\n[Unit]\nDescription=dee daemon: tunnels, web front door and instances\n"
         + f"Requires={DAEMON_SOCKET}\n" + "".join(f"After={s}\n" for s in sockets)
         + (f"Wants={WEB_SOCKET}\n" if web else "") + (f"{ON_FAILURE}\n" if cfg.units.notify.on_failure else "")
-        + f"\n[Service]\nType=notify\nExecStart={run}\nExecReload=/bin/kill -HUP $MAINPID\n"
+        + service_section(cfg, "notify") + f"ExecStart={run}\nExecReload=/bin/kill -HUP $MAINPID\n"
         + "Restart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=30\n",
         DAEMON_SOCKET: head + "\n[Unit]\nDescription=dee daemon control socket\n\n[Socket]\n"
         + "ListenStream=%t/dee/dee.sock\nSocketMode=0600\nDirectoryMode=0700\nFileDescriptorName=control\n"
@@ -283,8 +292,8 @@ def generate(cfg: Manifest, host: Host, argv: list[str] | None = None) -> dict[s
             files[f"{u.unit}.d/50-dee.conf"] = head + "\n" + body
         if notify and runs and runs != u.unit:  # a timer or path unit: notify about the service it runs
             files[f"{runs}.d/50-dee.conf"] = head + f"\n[Unit]\n{ON_FAILURE}\n"
-        if ov := cfg.units.override(host.name, u.name):
-            files[f"{u.unit}.d/60-dee-host.conf"] = head + "\n" + ov.dropin.strip() + "\n"
+        if u.host_dropin:
+            files[f"{u.unit}.d/60-dee-host.conf"] = head + "\n" + u.host_dropin.strip() + "\n"
     return files
 
 
@@ -360,7 +369,7 @@ class Plan:
     need_reload: bool = False
     session_active: bool = False
     existing: set[str] = field(default_factory=set)  # dee files already in root
-    tool_start: dict[str, str] = field(default_factory=dict)  # [foreign.NAME] -> start command to run
+    tool_start: dict[str, str] = field(default_factory=dict)  # [tools.NAME] -> start command to run
     tool_stop: dict[str, str] = field(default_factory=dict)  # no longer selected -> stop command to run
     tool_forget: list[str] = field(default_factory=list)  # no longer selected (stopped, or nothing to run)
     tool_adopt: dict[str, str | None] = field(default_factory=dict)  # selected and up, not yet remembered
@@ -655,7 +664,7 @@ TOOL_TIMEOUT = 300
 
 
 def run_shell(desc: str, cmd: str, out: Outcome) -> bool:
-    """Run a [foreign.NAME] command with ``sh -c`` from the home directory, noting the result in ``out``."""
+    """Run a [tools.NAME] command with ``sh -c`` from the home directory, noting the result in ``out``."""
     log.debug("run: sh -c %r", cmd)
     try:
         r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, check=False, cwd=Path.home(),

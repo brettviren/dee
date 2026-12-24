@@ -61,7 +61,7 @@ class Ctx:
 
     def systemctl_for(self, host: Host) -> Systemctl:
         """systemctl --user on ``host``: directly if it is this host, else over ssh."""
-        here = config_mod.local_hostname()
+        here = self.cfg.host().name
         if host.name == here:
             return self.systemctl()
         return Systemctl(runner=fleet.runner(host, local=here, timeout=60))
@@ -70,7 +70,7 @@ class Ctx:
         """This host, which must be in the manifest (acting on an unknown host would stop everything)."""
         h = self.host
         if not h.declared:
-            raise click.ClickException(f"this host, {h.name}, is not in {self.cfg.path} (or use --host)")
+            raise click.ClickException(f"this host, {h.name}, is not in {self.cfg.hosts_path} (or use --host)")
         return h
 
     def web(self):
@@ -117,7 +117,7 @@ def _setup_logging(level: str) -> None:
 @click.version_option(__version__)
 @click.option("-c", "--config", "cfg_path", type=click.Path(path_type=Path), envvar=ENV_CONFIG,
               help="Manifest file [default: ~/.config/dee/config.toml].")  # fmt: skip
-@click.option("--host", envvar=ENV_HOST, help="Act as this host [default: short hostname].")
+@click.option("--host", envvar=ENV_HOST, help="Act as this host [default: found by hostname and login].")
 @click.option("-l", "--log-level", type=click.Choice(LEVELS, case_sensitive=False), default="warning",
               envvar="DEE_LOG_LEVEL", show_default=True, help="Logging to stderr (the journal, under systemd).")
 @click.pass_context
@@ -125,11 +125,13 @@ def cli(ctx: click.Context, cfg_path: Path | None, host: str | None, log_level: 
     """What runs on each of your accounts, from one shared manifest.
 
     \b
-    The manifest (~/.config/dee/config.toml, shared by vcsh) lists hosts with
-    tags, and what each host runs, chosen by host selectors:
-      unit    systemd user units        [units], [overrides], [foreign]
+    The manifest (~/.config/dee/config.toml, shared by vcsh) says what each
+    host runs, chosen by selectors over the hosts and tags of
+    ~/.config/hosts.toml:
+      unit    systemd user units        [units], [tools], [foreign]
       tun     persistent ssh tunnels    [tun], [tunnels]
-      web     a web front door to local web UIs, and their instances  [web]
+      web     a web front door to local web UIs, and their instances
+              [web], [services], [instances]
     Selectors: NAME or TAG, a+b (and), !a (not), a,b (or), * (every host).
 
     \b
@@ -168,7 +170,7 @@ def _hosts(c: Ctx, names: tuple[str, ...], all_hosts: bool) -> list[Host]:
 
 def _unit_name(c: Ctx, name: str) -> str:
     """A manifest name ([units.NAME]) as its unit; anything else as given."""
-    u = c.cfg.units.units.get(name)
+    u = c.cfg.units.find(name, c.host)
     return u.unit if u else name
 
 
@@ -225,14 +227,14 @@ def list_grp(ctx: click.Context) -> None:
 @list_grp.command("host")
 @pass_ctx
 def list_host(c: Ctx) -> None:
-    """The manifest's hosts, their tags and ids; * marks this host."""
+    """The hosts, their tags and ids; * marks this host."""
     cfg, here = c.cfg, c.host
     rows = [["", "HOST", "SSH", "ID", "TAGS"]]
     rows += [["*" if h.name == here.name else "", h.name, h.destination, "" if h.id is None else str(h.id),
               ",".join(h.tags)] for h in cfg.hosts.values()]  # fmt: skip
     _table(rows)
     if not here.declared:
-        click.echo(f"(this host, {here.name}, is not in {cfg.path})", err=True)
+        click.echo(f"(this host, {here.name}, is not in {cfg.hosts_path})", err=True)
 
 
 @list_grp.command("unit")
@@ -241,19 +243,19 @@ def list_host(c: Ctx) -> None:
 def list_unit(c: Ctx, host: str | None) -> None:
     """The units selected for HOST [default: this host].
 
-    A + after the unit name means the manifest has a per-host override for it.
+    A + after the unit name means it has a drop-in for this host (host_dropin).
     """
     cfg = c.cfg
     if host is not None and host not in cfg.hosts:
         raise click.ClickException(f"unknown host {host!r}; see `dee list hosts`")
     h = cfg.host(host or c.host_name)
     if not h.declared:
-        click.echo(f"{h.name} is not in {cfg.path}: no units", err=True)
+        click.echo(f"{h.name} is not in {cfg.hosts_path}: no units", err=True)
         return
     spec = cfg.units
     rows = [["NAME", "UNIT", "KEEP", "ON_CHANGE", "ON"]]
     for u in spec.for_host(h):
-        mark = "+" if spec.override(h.name, u.name) else ""
+        mark = "+" if u.host_dropin else ""
         rows.append([u.name, u.unit + mark, u.keep, u.on_change, str(u.on)])
     click.echo(f"{h.name} ({','.join(h.tags) or 'no tags'}):")
     _table(rows)
@@ -277,7 +279,7 @@ def list_tun(c: Ctx, every: bool, as_json: bool) -> None:
         click.echo(json.dumps(rows, indent=2))
         return
     if not rows:
-        what = "any host" if every else here.name + ("" if here.declared else " (not in [hosts])")
+        what = "any host" if every else here.name + ("" if here.declared else " (not a declared host)")
         click.echo(f"no tunnels from {what}; see `dee add tun -h`")
         return
     cols = (["from"] if every else []) + ["link", "keep", "forwards"]
@@ -339,7 +341,7 @@ def show_host(c: Ctx, name: str | None) -> None:
     if name is not None and name not in cfg.hosts:
         raise click.ClickException(f"unknown host {name!r}; see `dee list hosts`")
     h = cfg.host(name or c.host_name)
-    click.echo(f"{h.name}" + ("" if h.declared else f" (not in {cfg.path})"))
+    click.echo(f"{h.name}" + ("" if h.declared else f" (not in {cfg.hosts_path})"))
     click.echo(f"  ssh:     {h.destination}")
     click.echo(f"  tags:    {', '.join(h.tags) or '-'}")
     if h.id is not None:
@@ -362,7 +364,7 @@ def show_host(c: Ctx, name: str | None) -> None:
 def show_unit(c: Ctx, names: tuple[str, ...]) -> None:
     """Units (manifest names or unit names): their entry and systemd's files for them."""
     for n in names:
-        u = c.cfg.units.units.get(n) or next((x for x in c.cfg.units.units.values() if x.unit == n), None)
+        u = c.cfg.units.find(n, c.host) or next((x for x in c.cfg.units.units.values() if x.unit == n), None)
         if u is None:
             raise click.ClickException(f"no [units] entry {n!r}; see `dee list units`")
         click.echo(f"{u.name}: {u.unit}\n  on:        {u.on}\n  keep:      {u.keep}\n  on_change: {u.on_change}")
@@ -436,6 +438,7 @@ def show_config(c: Ctx) -> None:
     from dee.systemd import unit_dir
 
     click.echo(f"manifest:   {cfg.path}")
+    click.echo(f"hosts file: {cfg.hosts_path}")
     click.echo(f"this host:  {h.name}" + ("" if h.declared else " (not declared)"))
     click.echo(f"units dir:  {unit_dir()}")
     click.echo(f"state:      {paths.state_dir()}")
@@ -644,7 +647,7 @@ def check_cmd(c: Ctx) -> None:
 
     say(True, f"manifest {cfg.path}: {len(cfg.hosts)} hosts, {len(cfg.units.units)} units, "
               f"{len(cfg.tun.tunnels)} tunnels, {len(cfg.web.services)} web services")  # fmt: skip
-    say(here.declared or None, f"this host is {here.name}" + ("" if here.declared else ", not declared in [hosts]"))
+    say(here.declared or None, f"this host is {here.name}" + ("" if here.declared else f", not in {cfg.hosts_path}"))
     clashes = cfg.tun.collisions()
     say(not clashes, "no two links listen on the same port of a host" if not clashes else "; ".join(clashes))
     try:
@@ -1189,12 +1192,11 @@ def logs_cmd(c: Ctx, names: tuple[str, ...], on: str | None, follow: bool, lines
     units = [_unit_name(c, u) for u in names] or [sync_mod.SYNC_SERVICE, sync_mod.PENDING_SERVICE]
     for n in units:
         journal += ["-u", n]
-    here = config_mod.local_hostname()
-    host = c.cfg.hosts.get(on) if on else c.cfg.host(here)
+    host = c.cfg.hosts.get(on) if on else c.cfg.host()
     if on and host is None:
         raise click.ClickException(f"unknown host {on!r}; see `dee list hosts`")
-    if host.name != here:
-        journal = fleet.argv(host, [*journal, "--no-pager"], here)
+    if host.name != c.cfg.host().name:
+        journal = fleet.argv(host, [*journal, "--no-pager"])
     _exec(journal)
 
 
@@ -1203,14 +1205,14 @@ def logs_cmd(c: Ctx, names: tuple[str, ...], on: str | None, follow: bool, lines
 # =========================================================================================
 
 
-def _edited(c: Ctx, doc) -> None:
+def _edited(c: Ctx, doc, hosts: bool = False) -> None:
     from dee import edit
 
     try:
-        c._cfg = edit.save(c.path, doc)
+        c._cfg = (edit.save_hosts if hosts else edit.save)(c.path, doc)
     except ConfigError as e:
         raise click.ClickException(f"not saved: {e}") from None
-    click.echo(f"saved {c.path}")
+    click.echo(f"saved {c._cfg.hosts_path if hosts else c.path}")
     _warn_clashes(c)
 
 
@@ -1226,12 +1228,12 @@ def _vars(values: tuple[str, ...]) -> dict:
 
 @cli.group("add", cls=Group)
 def add_grp() -> None:
-    """Add a tunnel or a host to the manifest (keeping its comments and layout)."""
+    """Add a tunnel to the manifest, or a host to the hosts file (keeping comments and layout)."""
 
 
 @cli.group("remove", cls=Group)
 def remove_grp() -> None:
-    """Remove tunnels or a host from the manifest."""
+    """Remove tunnels from the manifest, or a host from the hosts file."""
 
 
 @add_grp.command("tun")
@@ -1293,7 +1295,10 @@ def remove_tun(c: Ctx, names: tuple[str, ...]) -> None:
 @click.option("--ssh", "dest", help="ssh destination [default: NAME, or ACCOUNT@NAME].")
 @pass_ctx
 def add_host(c: Ctx, name, add_tags, untag, tags, id_, no_id, dest) -> None:
-    """Add a host, or change its tags, id or ssh destination.
+    """Add a host, or change its tags, id or ssh destination, in the hosts file.
+
+    Other tools use that file too.  Only the tags the host itself lists change,
+    not those that they imply.
 
     \b
     dee add host haiku --tags home,desktop,seat --id 1
@@ -1301,28 +1306,28 @@ def add_host(c: Ctx, name, add_tags, untag, tags, id_, no_id, dest) -> None:
     """
     from dee import edit
 
-    doc = edit.load_doc(c.path)
+    doc = edit.load_doc(edit.hosts_path())
     try:
         edit.set_host(doc, name, tags=[t.strip() for t in tags.split(",") if t.strip()] if tags is not None
                       else None, add=add_tags, remove=untag, id=id_, clear_id=no_id, ssh=dest)  # fmt: skip
     except ConfigError as e:
         raise click.ClickException(str(e)) from None
-    _edited(c, doc)
+    _edited(c, doc, hosts=True)
 
 
 @remove_grp.command("host")
 @click.argument("name")
 @pass_ctx
 def remove_host(c: Ctx, name: str) -> None:
-    """Remove a host."""
+    """Remove a host from the hosts file.  Other tools use that too; only dee's manifest is checked."""
     from dee import edit
 
-    doc = edit.load_doc(c.path)
+    doc = edit.load_doc(edit.hosts_path())
     try:
         edit.remove_host(doc, name)
     except ConfigError as e:
         raise click.ClickException(str(e)) from None
-    _edited(c, doc)
+    _edited(c, doc, hosts=True)
 
 
 @cli.command("edit")
@@ -1398,7 +1403,7 @@ def survey_cmd(c: Ctx, hosts: tuple[str, ...], all_hosts: bool, long_: bool) -> 
     which of vcsh uv dee messnet syncthing are missing.  Read only; the host
     needs nothing of dee.
     """
-    here = config_mod.local_hostname()
+    here = c.cfg.host().name
     results = fleet.each(_hosts(c, hosts, all_hosts), lambda h: survey_mod.survey(h, here))
     if long_:
         for n, sv in enumerate(results):

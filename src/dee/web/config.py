@@ -6,13 +6,15 @@
     port = 8484                 # loopback TCP port for browsers; 0 for none
     bin_dirs = ["~/.local/bin"] # put before PATH for the services' commands
 
-    [web.services.maggie]
+    [services.maggie]
     command = ["maggie"]
     marker = ".beads"
     env = { MAGGIE_ADDR = "unix:{socket}", MAGGIE_BEADS_DIR = "{dir}" }
 
-    [web.instances.wcgpu0.maggie]   # started on the first visit, on that host
-    xero = "~/dune/xero"
+    [instances.xero]                # one for each of these hosts and services,
+    on = "wcgpu0"                   # started on the first visit
+    service = "maggie, wckb"
+    dir = "~/dune/xero"
 
 A service instance is one running copy of a service for one directory.  The
 dee daemon runs the front door, a small HTTP router reached at
@@ -28,18 +30,35 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from teli import Field, Kind, Model, Role
+
 from dee import paths
-from dee.config import ConfigError, Host, selector, str_list
-from dee.select import Selector
+from dee.config import ConfigError, Host, per_host, str_list
 from dee.web.names import NameError_, check_label
 
-SECTIONS = ("web",)
-SETTING_KEYS = {"on", "peers", "port", "domain", "check_uid", "strict_origin", "bin_dirs", "autotunnel", "dee",
-                "services", "instances"}  # fmt: skip
+SETTINGS = ("web",)
+SETTING_KEYS = {"on", "peers", "port", "domain", "check_uid", "strict_origin", "bin_dirs", "autotunnel", "dee"}
 FILES = "files"
+KINDS = (
+    # `files`, which dee provides itself, serves a directory tree: ``dee start web files [DIR]``.
+    # An [[override]] with services = ["files"] can change it, e.g. its command.
+    Kind("services", roles={"on": Role("hosts", default="*")}, fields={
+        "command": object,  # a list, or a string to split as a shell would; none: started outside dee
+        "connect": str,
+        "listen": Field(default="unix", choices=("unix", "tcp")),
+        "marker": str,
+        "singleton": bool,
+        "rewrite_host": Field(bool, False),
+        "env": Field(dict, {}),
+        "start_timeout": Field(float, 20.0),
+        "autostart": Field(bool, True),
+    }, builtin={FILES: {"command": [sys.executable, "-m", "dee", "run", "files", "--socket", "{socket}", "{dir}"]}}),
+    Kind("instances", roles={"on": "hosts", "service": "services"}, fields={"dir": str}),
+)  # fmt: skip
 
 
 def parse_connect(addr: str) -> tuple[str, object]:
@@ -76,67 +95,35 @@ class Service:
     env: dict[str, str] = field(default_factory=dict)
     start_timeout: float = 20.0
     autostart: bool = True
-    on: Selector | None = None  # only offered on these hosts (default: all)
 
     @classmethod
-    def from_dict(cls, name: str, d: dict, hosts: dict[str, Host] | None = None) -> Service:
-        where = f"[web.services.{name}]"
-        if not isinstance(d, dict):
-            raise ConfigError(f"{where}: expected a table")
-        known = {f for f in cls.__dataclass_fields__} - {"name"}
-        if unknown := set(d) - known:
-            hint = " (dee runs instances itself, without systemd properties)" if "properties" in unknown else ""
-            raise ConfigError(f"{where}: unknown keys {sorted(unknown)}{hint}")
-        kw = {k: v for k, v in d.items() if k in known}
-        cmd = d.get("command")
-        connect = d.get("connect")
+    def of(cls, name: str, v: Mapping) -> Service:
+        """A service with the values ``v``: as declared, or as one host has it."""
+        where = f"[services.{name}]"
+        _label(name, where)
+        cmd, connect = v["command"], v["connect"]
         if cmd is None and connect is None:
             raise ConfigError(f"{where}: needs a 'command', or a 'connect' address if started elsewhere")
         if isinstance(cmd, str):
             cmd = shlex.split(cmd)
         if cmd is not None and (not isinstance(cmd, list) or not all(isinstance(a, str) for a in cmd)):
             raise ConfigError(f"{where}: command must be a string or a list of strings")
-        kw["command"] = list(cmd or [])
-        listen = d.get("listen", "unix")
-        if listen not in ("unix", "tcp"):
-            raise ConfigError(f"{where}: listen must be 'unix' or 'tcp', not {listen!r}")
-        if not isinstance(kw.get("env", {}), dict):
-            raise ConfigError(f"{where}: env must be a table")
-        kw["env"] = {str(k): str(v) for k, v in kw.get("env", {}).items()}
+        listen, singleton = v["listen"], bool(v["singleton"])
         if connect is not None:
-            if d.get("marker") or d.get("singleton") is False:
+            if v["marker"] or v["singleton"] is False:
                 raise ConfigError(f"{where}: with 'connect' there is one instance, so no marker or singleton")
             try:
-                kw["listen"] = parse_connect(str(connect))[0]
+                listen = parse_connect(connect)[0]
             except ValueError as e:
                 raise ConfigError(f"{where}: connect {e}") from None
-            kw["singleton"] = True
-        if "on" in d:
-            kw["on"] = selector(d["on"], f"{where} on", hosts)
-        try:
-            check_label(name)
-        except NameError_ as e:
-            raise ConfigError(f"{where}: {e}") from None
-        return cls(name=name, **kw)
+            singleton = True
+        return cls(name, list(cmd or []), connect, listen, v["marker"], singleton, v["rewrite_host"],
+                   {str(k): str(x) for k, x in v["env"].items()}, v["start_timeout"], v["autostart"])  # fmt: skip
 
     @property
     def managed(self) -> bool:
         """Whether dee starts (and stops) it."""
         return bool(self.command)
-
-    def offered_on(self, host: Host) -> bool:
-        return self.on is None or host.matches(self.on)
-
-
-def builtin_services() -> dict[str, Service]:
-    """Services dee provides itself.  A ``[web.services.<name>]`` table replaces one.
-
-    ``files`` serves a directory tree: ``dee start web files [DIR]``.
-    """
-    return {
-        FILES: Service(name=FILES, command=[sys.executable, "-m", "dee", "run", "files", "--socket", "{socket}",
-                                            "{dir}"]),  # fmt: skip
-    }
 
 
 @dataclass
@@ -152,8 +139,8 @@ class Peer:
 
 @dataclass
 class WebSpec:
-    on: Selector
-    peers: Selector
+    on: set[str] = field(default_factory=set)  # hosts
+    peers: set[str] = field(default_factory=set)
     port: int = 8484
     domain: str = "localhost"
     check_uid: bool = True
@@ -161,40 +148,24 @@ class WebSpec:
     bin_dirs: list[str] = field(default_factory=list)
     autotunnel: bool = True
     dee: str = "~/.local/bin/dee"
-    services: dict[str, Service] = field(default_factory=dict)  # every configured service, any host
-    # [web.instances.HOST.SERVICE] NAME = DIR
-    instances: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    services: dict[str, Service] = field(default_factory=dict)  # every service, as declared
+    services_on: dict[str, dict[str, Service]] = field(default_factory=dict)  # host -> those offered there
+    instances_on: dict[str, dict[tuple[str, str], str]] = field(default_factory=dict)  # host -> WebConfig.declared
 
     def runs_on(self, host: Host) -> bool:
-        return host.matches(self.on)
+        return host.name in self.on
 
     def view(self, manifest, host: Host) -> WebConfig:
         """What the front door on ``host`` serves and reaches."""
-        services, elsewhere = {}, {}
-        for name, svc in self.services.items():
-            if svc.offered_on(host):
-                services[name] = svc
-            else:
-                elsewhere[name] = [h.name for h in manifest.hosts.values() if svc.offered_on(h)]
-        names = {host.name, *host.aliases}
-        declared = {}
-        for hname, by_service in self.instances.items():
-            if hname not in names:
-                continue
-            for sname, table in by_service.items():
-                if sname not in services:
-                    raise ConfigError(f"[web.instances.{hname}.{sname}]: {sname} is not offered on {hname}")
-                for iname, directory in table.items():
-                    d = Path(directory).expanduser()
-                    marker = services[sname].marker
-                    if marker and d.name == marker:
-                        d = d.parent
-                    declared[(sname, iname)] = str(d)
+        services = self.services_on.get(host.name, {})
+        elsewhere = {name: [h for h, offered in self.services_on.items() if name in offered]
+                     for name in self.services if name not in services}  # fmt: skip
         peers = {h.name: Peer(h.name, h.destination, self.autotunnel, self.dee)
-                 for h in manifest.hosts.values() if h.name != host.name and h.matches(self.peers)}  # fmt: skip
+                 for h in manifest.hosts.values() if h.name != host.name and h.name in self.peers}  # fmt: skip
         return WebConfig(hostname=host.name.lower(), aliases=[a.lower() for a in host.aliases], domain=self.domain,
                          port=self.port, check_uid=self.check_uid, strict_origin=self.strict_origin,
-                         bin_dirs=list(self.bin_dirs), services=services, hosts=peers, declared=declared,
+                         bin_dirs=list(self.bin_dirs), services=dict(services), hosts=peers,
+                         declared=dict(self.instances_on.get(host.name, {})),
                          elsewhere=elsewhere, path=manifest.path, enabled=self.runs_on(host))  # fmt: skip
 
 
@@ -260,7 +231,7 @@ class WebConfig:
             if name in self.elsewhere:
                 raise ConfigError(f"service {name!r} is only offered on {', '.join(self.elsewhere[name])}") from None
             known = ", ".join(sorted(self.services)) or "none configured"
-            raise ConfigError(f"unknown service {name!r} (known: {known}); add [web.services.{name}] to "
+            raise ConfigError(f"unknown service {name!r} (known: {known}); add [services.{name}] to "
                               f"{self.path}") from None  # fmt: skip
 
     def host(self, name: str) -> Peer:
@@ -275,16 +246,47 @@ def _bool(d: dict, key: str, default: bool, where: str) -> bool:
     return v
 
 
-def parse(data: dict, hosts: dict[str, Host]) -> WebSpec:
-    """The web section of a parsed manifest, checked against its hosts."""
-    raw = data.get("web", {})
+def _label(name: str, where: str) -> None:
+    try:
+        check_label(name)
+    except NameError_ as e:
+        raise ConfigError(f"{where}: {e}") from None
+
+
+def _services_and_instances(model: Model, spec: WebSpec) -> None:
+    spec.services = {e.name: Service.of(e.name, e.values) for e in model.entities("services")}
+    offered = per_host(model, "services", lambda p: Service.of(p.name, p.values))
+    spec.services_on = {host: {s.name: s for s in services} for host, services in offered.items()}
+    for p in model.items("instances"):
+        where, host, sname = f"[instances.{p.name}]", str(p.at["on"]), str(p.at["service"])
+        _label(p.name, where)
+        svc = spec.services_on[host].get(sname)
+        if svc is None:
+            raise ConfigError(f"{where}: {sname} is not offered on {host}")
+        if svc.singleton:
+            raise ConfigError(f"{where}: {sname} has one instance, which needs no declaring")
+        if not p["dir"]:
+            raise ConfigError(f"{where}: needs dir")
+        d = Path(p["dir"]).expanduser()
+        if svc.marker and d.name == svc.marker:
+            d = d.parent
+        spec.instances_on.setdefault(host, {})[(sname, p.name)] = str(d)
+
+
+def build(model: Model, hosts: dict[str, Host]) -> WebSpec:
+    """The web part of a loaded manifest."""
+    raw = model.settings.get("web", {})
     if not isinstance(raw, dict):
         raise ConfigError("[web] must be a table")
     if unknown := set(raw) - SETTING_KEYS:
         raise ConfigError(f"[web]: unknown keys {sorted(unknown)} (allowed: {', '.join(sorted(SETTING_KEYS))})")
+
+    def selected(key: str, value) -> set[str]:
+        return {h.name for h in model.select("hosts", model.selector("hosts", value, f"[web] {key}"))}
+
     # Without a [web] table no host runs a front door; with one, every host by default.
-    on = selector(raw.get("on", "*"), "[web] on", hosts) if "web" in data else Selector("(none)", ())
-    peers = selector(raw["peers"], "[web] peers", hosts) if "peers" in raw else on
+    on = selected("on", raw.get("on", "*")) if "web" in model.settings else set()
+    peers = selected("peers", raw["peers"]) if "peers" in raw else on
     port = raw.get("port", 8484)
     if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port < 65536:
         raise ConfigError("[web] port must be a port number, or 0 for none")
@@ -294,45 +296,14 @@ def parse(data: dict, hosts: dict[str, Host]) -> WebSpec:
     dee = raw.get("dee", "~/.local/bin/dee")
     if not isinstance(dee, str) or not dee:
         raise ConfigError("[web] dee must be a command")
-    services = builtin_services()
-    raw_services = raw.get("services", {})
-    if not isinstance(raw_services, dict):
-        raise ConfigError("[web.services] must be a table of tables")
-    services.update({n: Service.from_dict(n, d, hosts) for n, d in raw_services.items()})
-    instances: dict[str, dict[str, dict[str, str]]] = {}
-    raw_inst = raw.get("instances", {})
-    if not isinstance(raw_inst, dict):
-        raise ConfigError("[web.instances] must be tables [web.instances.HOST.SERVICE]")
-    for host, by_service in raw_inst.items():
-        where = f"[web.instances.{host}]"
-        if host not in hosts and not any(host in h.aliases for h in hosts.values()):
-            raise ConfigError(f"{where}: {host} is not a declared host")
-        if not isinstance(by_service, dict):
-            raise ConfigError(f"{where} must be a table of services")
-        for sname, names in by_service.items():
-            where = f"[web.instances.{host}.{sname}]"
-            if sname not in services:
-                raise ConfigError(f"{where}: no service {sname!r}")
-            if not isinstance(names, dict) or not all(isinstance(v, str) for v in names.values()):
-                raise ConfigError(f"{where} must map instance names to directories")
-            if services[sname].singleton:
-                raise ConfigError(f"{where}: {sname} has one instance, which needs no declaring")
-            for iname in names:
-                try:
-                    check_label(iname)
-                except NameError_ as e:
-                    raise ConfigError(f"{where}: {e}") from None
-            instances.setdefault(host, {})[sname] = dict(names)
-    for h in hosts.values():
+    for h in (h for h in hosts.values() if h.name in on | peers):
         for label in (h.name, *h.aliases):
-            if h.matches(on) or h.matches(peers):
-                try:
-                    check_label(label.lower())
-                except NameError_ as e:
-                    raise ConfigError(f"[hosts.{h.name}]: as a web host label: {e}") from None
-    return WebSpec(on, peers, port, domain, _bool(raw, "check_uid", True, "[web]"),
+            _label(label.lower(), f"[hosts.{h.name}]: as a web host label")
+    spec = WebSpec(on, peers, port, domain, _bool(raw, "check_uid", True, "[web]"),
                    _bool(raw, "strict_origin", True, "[web]"), str_list(raw, "bin_dirs", "[web]"),
-                   _bool(raw, "autotunnel", True, "[web]"), dee, services, instances)  # fmt: skip
+                   _bool(raw, "autotunnel", True, "[web]"), dee)  # fmt: skip
+    _services_and_instances(model, spec)
+    return spec
 
 
 def ensure_private_dir(path: Path) -> Path:

@@ -5,7 +5,7 @@ web front door (:mod:`dee.web.proxy`) and runs the web service instances
 (:mod:`dee.daemon.procs`), and answers ``dee`` on its control socket
 (:mod:`dee.daemon.client` describes the protocol).
 
-It rereads the manifest when the file changes (and on SIGHUP), applying
+It rereads the manifest when it or the hosts file changes (and on SIGHUP), applying
 tunnel changes live where it can.  Under systemd it is ``dee.service``,
 started by ``dee.socket`` (the control socket) or ``dee-web.socket`` (the
 front door) on first use, and by dee-always.target where links are kept
@@ -38,17 +38,17 @@ from dee.web.names import DEFAULT_INSTANCE, NameError_, url_for
 from dee.web.peercred import unix_peer_uid
 
 log = logging.getLogger(__name__)
-CONFIG_POLL = 2.0  # seconds between checks of the manifest's mtime
+CONFIG_POLL = 2.0  # seconds between checks of the files' mtimes
 SESSION_POLL = 10.0  # seconds between checks of graphical-session.target
 SESSION_TARGET = "graphical-session.target"
 
 
-def _signature(path: Path) -> tuple | None:
+def _signature(*files: Path) -> tuple | None:
+    """What changes if any of the files does; None if one is missing."""
     try:
-        st = path.stat()
+        return tuple((st.st_mtime_ns, st.st_size, st.st_ino) for st in (p.stat() for p in files))
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 def session_active() -> bool:
@@ -65,7 +65,7 @@ class Daemon:
         self.cfg_path = cfg_path
         self.host_name = host_name
         self.manifest: Manifest = config_mod.load(cfg_path)
-        self.signature = _signature(self.manifest.path)
+        self.signature = _signature(self.manifest.path, self.manifest.hosts_path)
         self.started = time.time()
         self.procs = Procs()
         self.tunnels = Tunnels(lambda: self.manifest, lambda: self.host, time_scale=time_scale)
@@ -87,12 +87,12 @@ class Daemon:
 
     def reload(self, force: bool = False) -> bool:
         """Reread the manifest if it changed (or ``force``).  A broken manifest is logged and the old one kept."""
-        sig = _signature(self.manifest.path)
+        sig = _signature(self.manifest.path, self.manifest.hosts_path)
         if sig == self.signature and not force:
             return False
         self.signature = sig
         if sig is None:
-            log.warning("manifest %s is gone; keeping the one in use", self.manifest.path)
+            log.warning("%s or %s is gone; keeping what is in use", self.manifest.path, self.manifest.hosts_path)
             return False
         try:
             new = config_mod.load(self.cfg_path)

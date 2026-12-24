@@ -88,10 +88,15 @@ def attempts(fake):
 
 def run_for(seconds, sup=None, during=None):
     sup = sup or Supervisor("st.w", from_file(), time_scale=SCALE)
-    if during:
-        threading.Timer(during[0], during[1]).start()
-    threading.Timer(seconds, sup.stop).start()
-    return sup.run()
+    timers = [threading.Timer(seconds, sup.stop)] + ([threading.Timer(*during)] if during else [])
+    for t in timers:
+        t.start()
+    try:
+        return sup.run()
+    finally:  # one that fires after the test, in the real environment, would edit the real manifest
+        for t in timers:
+            t.cancel()
+            t.join()
 
 
 def test_backoff_doubles(fake):

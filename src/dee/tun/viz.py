@@ -195,7 +195,7 @@ def _legend(cfg: Config, names: list[str], color: dict[str, str]) -> str:
     for n in names:
         t = cfg.tunnels[n]
         rows.append(f'<TR><TD BGCOLOR="{color[n]}">   </TD><TD ALIGN="LEFT">{html.escape(n)}</TD>'
-                    f'<TD ALIGN="LEFT">{html.escape(t.src.text)} → {html.escape(t.dst.text)}, '
+                    f'<TD ALIGN="LEFT">{html.escape(t.src)} → {html.escape(t.dst)}, '
                     f'{t.keep}</TD></TR>')  # fmt: skip
     rows.append(
         '<TR><TD COLSPAN="3" ALIGN="LEFT">arrows go from where a forward listens to where it leads<BR ALIGN="LEFT"/>'
