@@ -151,6 +151,11 @@ prints the path.  For zsh and PowerShell use =-o/--output=; for zsh, put
 =fpath+=~/.zfunc= before =compinit= in =~/.zshrc=.  An existing file is only
 overwritten with =-f/--force=.
 
+Besides commands and options, this completes hosts, tags (also in
+selectors), units, tunnels and links, web services and their instances.
+They are read from the manifest, the hosts file and dee's state at each
+TAB, so a changed manifest needs no new completion code.
+
 * The daemon
 
 =dee run daemon= is the one long-running dee process of an account.  It

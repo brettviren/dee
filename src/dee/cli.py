@@ -23,6 +23,28 @@ from dee import notify as notify_mod
 from dee import status as status_mod
 from dee import survey as survey_mod
 from dee import sync as sync_mod
+from dee.completers import (
+    complete_daemon_tun,
+    complete_directory,
+    complete_host,
+    complete_instance,
+    complete_known_unit,
+    complete_link,
+    complete_listed_tag,
+    complete_log,
+    complete_managed_service,
+    complete_new_tag,
+    complete_replaced_tunnel,
+    complete_restart_unit,
+    complete_selector,
+    complete_service,
+    complete_tags,
+    complete_this_host,
+    complete_tun,
+    complete_tunnel,
+    complete_unit,
+    complete_web_host,
+)
 from dee.completions import add_completions
 from dee.config import ENV_CONFIG, ENV_HOST, ConfigError, Host, Manifest
 from dee.daemon import client
@@ -118,7 +140,8 @@ def _setup_logging(level: str) -> None:
 @click.version_option(__version__)
 @click.option("-c", "--config", "cfg_path", type=click.Path(path_type=Path), envvar=ENV_CONFIG,
               help="Manifest file [default: ~/.config/dee/config.toml].")  # fmt: skip
-@click.option("--host", envvar=ENV_HOST, help="Act as this host [default: found by hostname and login].")
+@click.option("--host", envvar=ENV_HOST, shell_complete=complete_this_host,
+              help="Act as this host [default: found by hostname and login].")  # fmt: skip
 @click.option("-l", "--log-level", type=click.Choice(LEVELS, case_sensitive=False), default="warning",
               envvar="DEE_LOG_LEVEL", show_default=True, help="Logging to stderr (the journal, under systemd).")
 @click.pass_context
@@ -239,7 +262,7 @@ def list_host(c: Ctx) -> None:
 
 
 @list_grp.command("unit")
-@click.argument("host", required=False)
+@click.argument("host", required=False, shell_complete=complete_host)
 @pass_ctx
 def list_unit(c: Ctx, host: str | None) -> None:
     """The units selected for HOST [default: this host].
@@ -334,7 +357,7 @@ def show_grp() -> None:
 
 
 @show_grp.command("host")
-@click.argument("name", required=False)
+@click.argument("name", required=False, shell_complete=complete_host)
 @pass_ctx
 def show_host(c: Ctx, name: str | None) -> None:
     """A host: its tags, and what the manifest has it run [default: this host]."""
@@ -360,7 +383,7 @@ def show_host(c: Ctx, name: str | None) -> None:
 
 
 @show_grp.command("unit")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1, required=True, shell_complete=complete_known_unit)
 @pass_ctx
 def show_unit(c: Ctx, names: tuple[str, ...]) -> None:
     """Units (manifest names or unit names): their entry and systemd's files for them."""
@@ -376,7 +399,7 @@ def show_unit(c: Ctx, names: tuple[str, ...]) -> None:
 
 
 @show_grp.command("tun")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1, required=True, shell_complete=complete_tun)
 @pass_ctx
 def show_tun(c: Ctx, names: tuple[str, ...]) -> None:
     """Tunnels or links in detail: forwards, the ssh command, and the ssh alias."""
@@ -396,10 +419,11 @@ def show_tun(c: Ctx, names: tuple[str, ...]) -> None:
 
 
 @show_grp.command("web")
-@click.argument("service")
-@click.argument("directory", required=False)
-@click.option("-n", "--name", help="Instance name.")
-@click.option("--host", "on_host", help="Host label for the URL (default: this host).")
+@click.argument("service", shell_complete=complete_service)
+@click.argument("directory", required=False, shell_complete=complete_directory)
+@click.option("-n", "--name", shell_complete=complete_instance, help="Instance name.")
+@click.option("--host", "on_host", shell_complete=complete_web_host,
+              help="Host label for the URL (default: this host).")
 @click.option("--url", "url_only", is_flag=True, help="Print only the URL.")
 @pass_ctx
 def show_web(c: Ctx, service: str, directory: str | None, name: str | None, on_host: str | None,
@@ -493,7 +517,7 @@ def _daemon_status(c: Ctx) -> dict | None:
 
 
 @status_grp.command("unit")
-@click.argument("hosts", nargs=-1)
+@click.argument("hosts", nargs=-1, shell_complete=complete_host)
 @click.option("-a", "--all", "all_hosts", is_flag=True, help="Every host in the manifest.")
 @click.option("--no-foreign", is_flag=True, help="Don't list the [foreign] units.")
 @pass_ctx
@@ -727,7 +751,7 @@ def _echo_lines(lines: list[str]) -> None:
 
 
 @start_grp.command("tun")
-@click.argument("names", nargs=-1)
+@click.argument("names", nargs=-1, shell_complete=complete_daemon_tun)
 @pass_ctx
 def start_tun(c: Ctx, names: tuple[str, ...]) -> None:
     """Start links, or make running ones retry now.  No NAMES: every link that should be up.
@@ -740,7 +764,7 @@ def start_tun(c: Ctx, names: tuple[str, ...]) -> None:
 
 
 @stop_grp.command("tun")
-@click.argument("names", nargs=-1)
+@click.argument("names", nargs=-1, shell_complete=complete_daemon_tun)
 @click.option("-a", "--all", "every", is_flag=True, help="Every running link.")
 @pass_ctx
 def stop_tun(c: Ctx, names: tuple[str, ...], every: bool) -> None:
@@ -756,7 +780,7 @@ def stop_tun(c: Ctx, names: tuple[str, ...], every: bool) -> None:
 
 
 @restart_grp.command("tun")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1, required=True, shell_complete=complete_daemon_tun)
 @pass_ctx
 def restart_tun(c: Ctx, names: tuple[str, ...]) -> None:
     """Stop links and start them again (a new ssh connection)."""
@@ -764,9 +788,10 @@ def restart_tun(c: Ctx, names: tuple[str, ...]) -> None:
 
 
 @start_grp.command("web")
-@click.argument("service", required=False)
-@click.argument("directory", required=False)
-@click.option("-n", "--name", help="Instance name (default: derived from the directory).")
+@click.argument("service", required=False, shell_complete=complete_service)
+@click.argument("directory", required=False, shell_complete=complete_directory)
+@click.option("-n", "--name", shell_complete=complete_instance,
+              help="Instance name (default: derived from the directory).")
 @click.option("--no-start", is_flag=True, help="Only register; the front door starts it on first visit.")
 @click.option("--open", "open_", is_flag=True, help="Open the URL in a browser.")
 @click.option("--print-socket", is_flag=True, help="Without SERVICE: print the front door's socket (for peers).")
@@ -799,9 +824,9 @@ def start_web(c: Ctx, service: str | None, directory: str | None, name: str | No
 
 
 @stop_grp.command("web")
-@click.argument("service")
-@click.argument("directory", required=False)
-@click.option("-n", "--name", help="Instance name.")
+@click.argument("service", shell_complete=complete_service)
+@click.argument("directory", required=False, shell_complete=complete_directory)
+@click.option("-n", "--name", shell_complete=complete_instance, help="Instance name.")
 @click.option("--forget", is_flag=True, help="Also remove its registration.")
 @pass_ctx
 def stop_web(c: Ctx, service: str, directory: str | None, name: str | None, forget: bool) -> None:
@@ -826,9 +851,9 @@ def stop_web(c: Ctx, service: str, directory: str | None, name: str | None, forg
 
 
 @restart_grp.command("web")
-@click.argument("service")
-@click.argument("directory", required=False)
-@click.option("-n", "--name", help="Instance name.")
+@click.argument("service", shell_complete=complete_service)
+@click.argument("directory", required=False, shell_complete=complete_directory)
+@click.option("-n", "--name", shell_complete=complete_instance, help="Instance name.")
 @pass_ctx
 def restart_web(c: Ctx, service: str, directory: str | None, name: str | None) -> None:
     """Stop an instance and start it again."""
@@ -862,7 +887,7 @@ def _systemctl_units(c: Ctx, verb: str, names: tuple[str, ...]) -> None:
 
 
 @start_grp.command("unit")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1, required=True, shell_complete=complete_unit)
 @pass_ctx
 def start_unit(c: Ctx, names: tuple[str, ...]) -> None:
     """Start units (manifest names or unit names) with systemctl --user."""
@@ -870,7 +895,7 @@ def start_unit(c: Ctx, names: tuple[str, ...]) -> None:
 
 
 @stop_grp.command("unit")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1, required=True, shell_complete=complete_unit)
 @pass_ctx
 def stop_unit(c: Ctx, names: tuple[str, ...]) -> None:
     """Stop units.  `keep = "always"` ones start again with the next `dee sync` or login."""
@@ -887,7 +912,7 @@ def _report(out: sync_mod.Outcome) -> None:
 
 
 @restart_grp.command("unit")
-@click.argument("names", nargs=-1)
+@click.argument("names", nargs=-1, shell_complete=complete_restart_unit)
 @click.option("--pending", is_flag=True, help="Restart units with a deferred change (all, or NAMES).")
 @pass_ctx
 def restart_unit(c: Ctx, names: tuple[str, ...], pending: bool) -> None:
@@ -963,7 +988,7 @@ def run_daemon(c: Ctx) -> None:
 
 
 @run_grp.command("tun")
-@click.argument("link")
+@click.argument("link", shell_complete=complete_link)
 @pass_ctx
 def run_tun(c: Ctx, link: str) -> None:
     """Keep LINK up in the foreground (to debug it; stop the daemon's copy first).
@@ -1007,9 +1032,9 @@ def run_tun(c: Ctx, link: str) -> None:
 
 
 @run_grp.command("web")
-@click.argument("service")
-@click.argument("directory", required=False)
-@click.option("-n", "--name", help="Instance name.")
+@click.argument("service", shell_complete=complete_managed_service)
+@click.argument("directory", required=False, shell_complete=complete_directory)
+@click.option("-n", "--name", shell_complete=complete_instance, help="Instance name.")
 @pass_ctx
 def run_web(c: Ctx, service: str, directory: str | None, name: str | None) -> None:
     """Run an instance in the foreground (for debugging its command)."""
@@ -1145,8 +1170,9 @@ def notify_failed_cmd(c: Ctx, unit: str) -> None:
 
 
 @cli.command("logs")
-@click.argument("names", nargs=-1)
-@click.option("--on", "on", metavar="HOST", help="Units only: read the journal on HOST, over ssh.")
+@click.argument("names", nargs=-1, shell_complete=complete_log)
+@click.option("--on", "on", metavar="HOST", shell_complete=complete_host,
+              help="Units only: read the journal on HOST, over ssh.")
 @click.option("-f", "--follow", is_flag=True, help="Keep printing new entries.")
 @click.option("-n", "--lines", default="50", show_default=True, help="How many recent entries.")
 @click.option("-S", "--since", help="Units and daemon: entries since this time (journalctl syntax: today, -1h).")
@@ -1238,9 +1264,11 @@ def remove_grp() -> None:
 
 
 @add_grp.command("tun")
-@click.argument("name")
-@click.option("-f", "--from", "src", required=True, help='Hosts that run it: names and tags, e.g. "home+seat".')
-@click.option("-t", "--to", "dst", required=True, help="Hosts it connects to, same syntax.")
+@click.argument("name", shell_complete=complete_replaced_tunnel)
+@click.option("-f", "--from", "src", required=True, shell_complete=complete_selector,
+              help='Hosts that run it: names and tags, e.g. "home+seat".')
+@click.option("-t", "--to", "dst", required=True, shell_complete=complete_selector,
+              help="Hosts it connects to, same syntax.")
 @click.option("-L", "--local", multiple=True, help="Forward as for ssh -L (repeatable); {placeholders} allowed.")
 @click.option("-R", "--remote", multiple=True, help="Forward as for ssh -R (repeatable).")
 @click.option("-D", "--dynamic", multiple=True, help="SOCKS forward as for ssh -D (repeatable).")
@@ -1271,7 +1299,7 @@ def add_tun(c: Ctx, name, src, dst, local, remote, dynamic, keep, vars_, descrip
 
 
 @remove_grp.command("tun")
-@click.argument("names", nargs=-1, required=True)
+@click.argument("names", nargs=-1, required=True, shell_complete=complete_tunnel)
 @pass_ctx
 def remove_tun(c: Ctx, names: tuple[str, ...]) -> None:
     """Remove tunnel rules (the daemon stops their links)."""
@@ -1287,10 +1315,12 @@ def remove_tun(c: Ctx, names: tuple[str, ...]) -> None:
 
 
 @add_grp.command("host")
-@click.argument("name")
-@click.option("-t", "--tag", "add_tags", multiple=True, help="Add a tag (repeatable).")
-@click.option("-u", "--untag", multiple=True, help="Remove a tag (repeatable).")
-@click.option("--tags", help="Set all tags, comma separated.")
+@click.argument("name", shell_complete=complete_host)
+@click.option("-t", "--tag", "add_tags", multiple=True, shell_complete=complete_new_tag,
+              help="Add a tag (repeatable).")
+@click.option("-u", "--untag", multiple=True, shell_complete=complete_listed_tag,
+              help="Remove a tag (repeatable).")
+@click.option("--tags", shell_complete=complete_tags, help="Set all tags, comma separated.")
 @click.option("--id", "id_", type=int, help="Number for port arithmetic (from_id, to_id).")
 @click.option("--no-id", is_flag=True, help="Remove the id.")
 @click.option("--ssh", "dest", help="ssh destination [default: NAME, or ACCOUNT@NAME].")
@@ -1317,7 +1347,7 @@ def add_host(c: Ctx, name, add_tags, untag, tags, id_, no_id, dest) -> None:
 
 
 @remove_grp.command("host")
-@click.argument("name")
+@click.argument("name", shell_complete=complete_host)
 @pass_ctx
 def remove_host(c: Ctx, name: str) -> None:
     """Remove a host from the hosts file.  Other tools use that too; only dee's manifest is checked."""
@@ -1350,12 +1380,12 @@ def edit_cmd(c: Ctx) -> None:
 
 
 @cli.command("draw")
-@click.argument("tunnels", nargs=-1)
+@click.argument("tunnels", nargs=-1, shell_complete=complete_tunnel)
 @click.option("-o", "--output", type=click.Path(path_type=Path),
               help="Write a .png, .pdf, .svg or .dot file [default: DOT on stdout].")  # fmt: skip
 @click.option("-T", "--format", "fmt", type=click.Choice(["png", "pdf", "svg", "dot"]),
               help="Format, if not the file's suffix.")  # fmt: skip
-@click.option("-g", "--group", "groups", multiple=True, metavar="TAG[,TAG]",
+@click.option("-g", "--group", "groups", multiple=True, metavar="TAG[,TAG]", shell_complete=complete_tags,
               help="Box hosts with these tags together, e.g. -g home,work.")  # fmt: skip
 @click.option("--all-hosts", is_flag=True, help="Also show hosts no tunnel touches.")
 @click.option("--labels", is_flag=True, help="Label each arrow with its tunnel and -L/-R.")
@@ -1391,7 +1421,7 @@ def draw_cmd(c: Ctx, tunnels: tuple[str, ...], output: Path | None, fmt: str | N
 
 
 @cli.command("survey")
-@click.argument("hosts", nargs=-1)
+@click.argument("hosts", nargs=-1, shell_complete=complete_host)
 @click.option("-a", "--all", "all_hosts", is_flag=True, help="Every host in the manifest.")
 @click.option("--long", "long_", is_flag=True, help="Every fact, one host at a time.")
 @pass_ctx
