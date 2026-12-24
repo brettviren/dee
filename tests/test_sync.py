@@ -185,6 +185,22 @@ def test_deselected_is_stopped_before_files_go(cfg, tmp_path):
     assert "syncthing.service" not in sync.State.load().units
 
 
+@pytest.mark.parametrize(("old", "new"), [
+    ('[units.syncthing]\non = "*"', '[units.syncthing]\non = "!*"'),
+    ("[[override]]", '[[exclude]]\non = "*"\nunits = ["syncthing"]\n\n[[override]]'),
+])  # fmt: skip
+def test_disabled_everywhere(cfg, tmp_path, old, new):
+    """The ways docs/howto/disable-units.md gives to disable a unit but keep its definition."""
+    fake = FakeSystemctl(ALL)
+    do_sync(cfg, fake)
+    assert old in MANIFEST
+    cfg2 = config.parse(MANIFEST.replace(old, new, 1), tmp_path / "config.toml")
+    assert "syncthing" in cfg2.units.units
+    assert not any(u.name == "syncthing" for h in cfg2.hosts.values() for u in cfg2.units.for_host(h))
+    p, _ = do_sync(cfg2, fake)
+    assert p.stop == ["syncthing.service"]
+
+
 def test_unrelated_files_left_alone(cfg):
     mine = root() / "ssh-tun-x.service"
     mine.parent.mkdir(parents=True)

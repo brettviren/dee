@@ -13,3 +13,5 @@ build
 .ruff_cache
 uv.lock
 .kata.local.toml
+agent.sh
+initial-chat.md

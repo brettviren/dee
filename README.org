@@ -102,6 +102,9 @@ units = ["syncthing"]
 both, =!a= not, =a,b= either, =*= every one declared.  An account that is
 not in the hosts file gets nothing.
 
+To turn a unit off but keep its definition, use =on = "!*"=; see
+[[file:docs/howto/disable-units.md][how to disable a unit]].
+
 [[https://github.com/brettviren/teli][teli]] reads both files.  Its README has the rest of the language: tags
 for units (=[unit_tags]=), defaults, =unset=, and what happens when two
 rules disagree.  A manifest from before dee used teli needs
