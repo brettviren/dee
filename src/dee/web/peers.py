@@ -18,7 +18,6 @@ from dataclasses import replace
 
 from dee.config import Host
 from dee.paths import runtime_root
-from dee.select import Selector
 from dee.tun import ssh
 from dee.tun.config import Link, Settings, Tunnel
 from dee.web.config import Peer, WebConfig
@@ -40,7 +39,7 @@ def default_remote_socket() -> str:
 
 def link(cfg: WebConfig, here: Host, peer: Peer, remote: str | None = None) -> Link:
     """The tunnel link that forwards ``peer``'s front door to hosts/<peer>.sock here."""
-    t = Tunnel(TUNNEL, Selector.parse("*"), Selector.parse(peer.name), keep="manual",
+    t = Tunnel(TUNNEL, "*", peer.name, keep="manual",
                description=f"web front door of {peer.name}", reclaim=False,
                ssh_options=["-o", "StreamLocalBindMask=0177", *peer.ssh_options])  # fmt: skip
     dst = Host(peer.name, ssh=peer.ssh)

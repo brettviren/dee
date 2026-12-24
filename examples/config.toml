@@ -1,4 +1,5 @@
-# ~/.config/dee/config.toml: one manifest for every account (shared with vcsh).
+# ~/.config/dee/config.toml: one manifest for every account.  The accounts and
+# their tags are in ~/.config/hosts.toml (see hosts.toml here).
 #
 # Each host runs the systemd units, ssh tunnels and web front door whose
 # selectors match it.  Selectors:
@@ -14,46 +15,15 @@
 # on_change: none | reload | restart | defer  (what `dee sync` does when a
 #            unit's effective definition, or a watched file, changes)
 
-# ---- hosts ------------------------------------------------------------------
-# Tags: home/work (site), seat (I sit at it), x11 (runs my X session),
-# laptop, gpu; desktop, homesync and worksync place hosts in [tunnels].
-# `account` defaults to whatever ssh picks; the work hosts use a different
-# user name.  `id` is a number for port arithmetic in [tunnels] (from_id,
-# to_id); it only has to be unique among hosts in the same place in a tunnel.
+# ---- tags of units ----------------------------------------------------------
+# A unit takes what it does not say itself from its tags.
 
-[hosts.hokum]
-tags = ["home", "seat", "x11", "laptop"]
-id = 3
+[unit_tags.emacs]
+on_change = "defer"                 # never restart a running editor under me
 
-[hosts.haiku]
-tags = ["home", "seat", "x11", "desktop", "homesync"]
-id = 1
-
-[hosts.hal]
-tags = ["home"]
-
-[hosts.heather]
-tags = ["home", "seat", "x11", "laptop", "homesync"]
-id = 2
-account = "bviren"
-
-[hosts.yobox]
-tags = ["home", "desktop"]
-id = 6
-
-[hosts.yozen]
-tags = ["home", "desktop"]
-id = 7
-
-[hosts.wcgpu0]
-tags = ["work", "gpu", "desktop", "worksync"]
-id = 5
-account = "bviren"
-
-[hosts.hierocles]
-tags = ["work", "x11", "desktop", "worksync"]
-id = 4
-account = "bviren"
+[unit_tags.masked]
+on = "*"
+keep = "masked"
 
 # ---- long-running services ----------------------------------------------------
 
@@ -64,19 +34,23 @@ keep = "always"
 on_change = "restart"
 dropin = '''
 [Unit]
-# only where syncthing is set up; never mint a new device
-ConditionPathExists=%h/.config/syncthing/config.xml
+# only where syncthing is set up; never mint a new device.  Older installs keep
+# it in ~/.config/syncthing, newer ones in ~/.local/state/syncthing ("|": either)
+ConditionPathExists=|%h/.config/syncthing/config.xml
+ConditionPathExists=|%h/.local/state/syncthing/config.xml
 
 [Service]
+# the GUI socket goes in $XDG_RUNTIME_DIR/syncthing, wherever the config is
+RuntimeDirectory=syncthing
 ExecStart=
-ExecStart=/usr/bin/syncthing serve --no-browser --no-restart --gui-address=unix://%h/.config/syncthing/gui.sock
+ExecStart=/usr/bin/syncthing serve --no-browser --no-restart --gui-address=unix://%t/syncthing/gui.sock
 '''
 
 [units.emacs-org-mcp]
 unit = "emacs@org-mcp.service"
 on = "!yobox"                       # yobox has no emacs init (no --modules)
+tags = ["emacs"]
 keep = "always"
-on_change = "defer"                 # never restart a running editor under me
 dropin = '''
 [Unit]
 # only where the notes are (synced by syncthing): without them it would stop
@@ -90,8 +64,8 @@ Environment="EMACS_ARGS=--modules orgmcp"
 [units.emacs-sticky]
 unit = "emacs@sticky.service"
 on = "seat"
+tags = ["emacs"]
 keep = "session"
-on_change = "defer"
 dropin = '''
 [Service]
 Environment="EMACS_ARGS=--init-directory=%h/.config/emacs/sticky"
@@ -100,8 +74,8 @@ Environment="EMACS_ARGS=--init-directory=%h/.config/emacs/sticky"
 [units.emacs-atomic-chrome]
 unit = "emacs@atomic-chrome.service"
 on = "seat"
+tags = ["emacs"]
 keep = "session"
-on_change = "defer"
 dropin = '''
 [Service]
 Environment="EMACS_ARGS=--config atomic-chrome"
@@ -129,7 +103,7 @@ on_change = "restart"
 # keep = "always"
 
 # agentsview: runs locally wherever it's used, started on demand by the dee
-# daemon's web front door ([web.services.agentsview]).  No `pg push --watch` unit.
+# daemon's web front door ([services.agentsview]).  No `pg push --watch` unit.
 
 # ---- scheduled jobs (oneshot .service + .timer) -------------------------------
 
@@ -154,10 +128,13 @@ unit = "update-doxy.timer"
 on = "hierocles"
 
 # ---- per-host overrides -------------------------------------------------------
-# Become ~/.local/share/systemd/user/<unit>.d/50-dee-host.conf on that host.
+# `host_dropin` becomes ~/.local/share/systemd/user/<unit>.d/60-dee-host.conf on
+# that host.  Two overrides that disagree on a host are an error.
 #
-# [overrides.haiku.backup]
-# dropin = '''
+# [[override]]
+# on = "haiku"
+# units = ["backup"]
+# host_dropin = '''
 # [Timer]
 # OnCalendar=*-*-* 04:13
 # '''
@@ -173,45 +150,38 @@ on = "hierocles"
 
 [units.no-ssh-agent-socket]
 unit = "ssh-agent.socket"
-on = "*"
-keep = "masked"
+tags = ["masked"]
 
 [units.no-gcr-ssh-agent-socket]
 unit = "gcr-ssh-agent.socket"
-on = "*"
-keep = "masked"
+tags = ["masked"]
 
 [units.no-gcr-ssh-agent]
 unit = "gcr-ssh-agent.service"
-on = "*"
-keep = "masked"
+tags = ["masked"]
 
 [units.no-gpg-agent-ssh]
 unit = "gpg-agent-ssh.socket"
-on = "*"
-keep = "masked"
+tags = ["masked"]
 
 [foreign]
 units = ["messnet.service"]
 
-# A tool that installs its own units, per host (`myweb setup systemd --sync` bakes
-# this host's PATH into them, so they can't be shared by vcsh).  dee runs `start`
-# where `on` selects the host and a listed unit isn't active, and the `stop` it
-# recorded when the host stops being selected.  Both are `sh -c`, run from $HOME,
-# and must be safe to repeat.  `units` are the ones the tool leaves active: a
-# oneshot .service would look "down" after every run, so list the .timer.
-[foreign.myweb]
-on = "home"
-units = ["myweb-sync.timer"]
+# A tool that installs its own units.  dee runs `start` where `on` selects the
+# host and a unit in `active` is not active.
+[tools.myweb]
+on = "home+seat"
+active = ["myweb-sync.timer"]
 start = "myweb setup systemd --sync && systemctl --user daemon-reload && systemctl --user start myweb-sync.timer"
-stop = "systemctl --user stop myweb-sync.timer"
+stop = "systemctl --user stop myweb-sync.timer"   # optional
 
 # ---- ssh tunnels ----------------------------------------------------------------
 # Each host keeps up the tunnels whose `from` selects it: one ssh process per
 # tunnel and destination host, a "link" named TUNNEL.HOST, run by the dee
 # daemon.  keep: always (from the daemon's start), session (while the
 # graphical session is up), manual (dee start tun NAME).  Forwards are as
-# for ssh -L, -R, -D; {...} is integer arithmetic over from_id, to_id and vars.
+# for ssh -L, -R, -D; {...} is dee's own integer arithmetic over from_id, to_id
+# and vars, which teli leaves alone.
 # `dee list tun -a` shows every link; `dee draw -o tunnels.pdf` draws them.
 
 # [tun]                      # defaults shown
@@ -231,7 +201,7 @@ alias = { name = "gitea-home", port = 2222 }
 [tunnels.bnl]
 from = "haiku,hokum,heather"
 to = "hierocles"
-keep = "manual"
+keep = "session"
 local = ["1993:localhost:993", "1143:localhost:143", "2525:localhost:25", "3128:localhost:3128"]
 
 
@@ -257,8 +227,14 @@ remote = ["{port}:localhost:22000"]
 #   http://syncthing.haiku.localhost:8484/      syncthing (also .wcgpu0.)
 #   http://localhost:8484/                      what runs here, and other hosts
 
+[tunnels.bnl-brain]
+from = "haiku"
+to = "hierocles"
+keep = "session"
+local = ["127.0.0.2:443:api.example.org:443"]
+
 [web]
-on = "haiku, hokum, hierocles, wcgpu0"
+on = "home+seat, yobox, hierocles, wcgpu0"
 port = 8484
 # Services are started by the daemon, without your login shell's PATH.
 bin_dirs = ["~/.local/bin", "~/.local/share/mise/shims", "~/go/bin", "~/bin"]
@@ -266,7 +242,7 @@ bin_dirs = ["~/.local/bin", "~/.local/share/mise/shims", "~/go/bin", "~/bin"]
 # maggie is configured by environment only and listens on TCP (default :8088,
 # every interface), so pin it to a private loopback port.  It runs `bd`, found
 # through bin_dirs (or set MAGGIE_BD_BIN).
-[web.services.maggie]
+[services.maggie]
 command = ["maggie"]
 marker = ".beads"
 # listen = "tcp"
@@ -278,11 +254,11 @@ env = { MAGGIE_ADDR = "unix:{socket}", MAGGIE_BEADS_DIR = "{dir}" }
 # wckb's web UI.  It runs in the instance's directory and serves that
 # directory's store context, like typing `kb web` there.  On a Unix socket it
 # needs no token and accepts the proxied host names.
-[web.services.wckb]
+[services.wckb]
 command = ["kb", "web", "--socket", "{socket}"]
 
 # agentsview: one per host, TCP only.  --public-url makes it trust the proxied origin.
-[web.services.agentsview]
+[services.agentsview]
 command = ["agentsview", "serve", "--no-browser", "--host", "127.0.0.1", "--port", "{port}", "--public-url", "{url}"]
 listen = "tcp"
 singleton = true
@@ -290,20 +266,30 @@ on = "wcgpu0, haiku, hokum"                 # where agentsview is installed (uv 
 start_timeout = 60
 
 # syncthing, on every host, run by systemd (syncthing.service, with dee's drop-in
-# --gui-address=unix://%h/.config/syncthing/gui.sock).  dee only connects to
+# --gui-address=unix://%t/syncthing/gui.sock).  dee only connects to
 # it: http://syncthing.<host>.localhost:8484/
-[web.services.syncthing]
-connect = "unix:~/.config/syncthing/gui.sock"
+[services.syncthing]
+connect = "unix:$XDG_RUNTIME_DIR/syncthing/gui.sock"
 
-# ---- web instances, per host: started on first visit ----------------------------
+# ---- web instances: started on first visit --------------------------------------
+# One for each host in `on` and each service in `service`.
 
-[web.instances.wcgpu0.maggie]
-xero = "~/dune/xero/.beads"
-xerosere = "~/dune/xerosere/.beads"
-firep = "~/dev/firep/.beads"
+[instances.xero]
+on = "wcgpu0"
+service = "maggie, wckb"
+dir = "~/dune/xero"
 
-[web.instances.wcgpu0.wckb]
-xero = "~/dune/xero"
+[instances.xerosere]
+on = "wcgpu0"
+service = "maggie"
+dir = "~/dune/xerosere"
 
-[web.instances.haiku.wckb]
-kb = "~/kb"
+[instances.firep]
+on = "wcgpu0"
+service = "maggie"
+dir = "~/dev/firep"
+
+[instances.kb]
+on = "haiku"
+service = "wckb"
+dir = "~/kb"

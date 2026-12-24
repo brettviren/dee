@@ -1,20 +1,12 @@
 import pytest
 
 from dee import config
-from dee.config import ConfigError, Host
-from dee.select import Selector
+from dee.config import ConfigError
 from dee.tun.config import evaluate, expand, listener
 
 
 def cfg_of(text, tmp_path):
     return config.parse(text, tmp_path / "c.toml")
-
-
-def test_selectors():
-    h = Host("haiku", ["home", "desktop", "seat"])
-    for sel, want in [("home+seat", True), ("work+seat", False), ("home+!laptop", True), ("work, haiku", True),
-                      ("*", True), (["work", "seat"], True), ("!home", False)]:  # fmt: skip
-        assert h.matches(Selector.parse(sel)) == want, sel
 
 
 def test_expressions():
@@ -53,7 +45,8 @@ def test_example(example):
     assert tun.collisions() == []
     assert [lk.name for lk in tun.links(cfg.host("hierocles"))] == []
     assert [lk.name for lk in tun.links(cfg.host("haiku"))] == [
-        "gitea-home.wcgpu0", "gitea-home.hierocles", "bnl.hierocles", "sshst.wcgpu0", "sshst.hierocles"]
+        "gitea-home.wcgpu0", "gitea-home.hierocles", "bnl.hierocles", "sshst.wcgpu0", "sshst.hierocles",
+        "bnl-brain.hierocles"]
     assert tun.links(cfg.host("unknown")) == []
     [block] = tun.aliases_on(cfg.host("wcgpu0"))
     assert "Host gitea-home\n    HostName localhost\n    Port 2222" in block
@@ -103,9 +96,9 @@ def test_missing_id_is_an_error(tmp_path):
     ("[hosts.a]\nid = 'x'", "id must be an integer"),
     ("[hosts.a]\n[hosts.b]\n[tunnels.t]\nfrom='a'\nto='b'", "at least one of"),
     ("[hosts.a]\n[hosts.b]\n[tunnels.t]\nfrom='a'\nto='b'\nlocal=['1:h:1']\nkeep='sometimes'", "keep must be"),
-    ("[hosts.a]\n[hosts.b]\n[tunnels.'a.b']\nfrom='a'\nto='b'\nlocal=['1:h:1']", "names may only"),
+    ("[hosts.a]\n[hosts.b]\n[tunnels.'a.b']\nfrom='a'\nto='b'\nlocal=['1:h:1']", "not a good name"),
     ("[hosts.a]\n[hosts.b]\n[tunnels.t]\nfrom='a'\nto='b'\nlocal=['1:h:1']\nvars={p='open(1)'}", "only integers"),
-    ("[hosts.a]\n[tunnels.t]\nfrom='a'\nto='nowhere'\nlocal=['1:h:1']", "not a declared host or tag"),
+    ("[hosts.a]\n[tunnels.t]\nfrom='a'\nto='nowhere'\nlocal=['1:h:1']", "nowhere: not a name or tag in hosts"),
 ])  # fmt: skip
 def test_bad_configs(tmp_path, text, msg):
     with pytest.raises(ConfigError, match=msg):
@@ -147,3 +140,38 @@ def test_can_bind_low_reads_file_caps(monkeypatch, raw, ok):
     monkeypatch.setattr(ssh, "unprivileged_port_start", lambda: 1024)
     hint = ssh.low_port_hint([443], "/usr/bin/ssh")
     assert ("setcap cap_net_bind_service=+ep /usr/bin/ssh" in hint) is not ok
+
+
+def test_values_of_one_link(tmp_path):
+    cfg = cfg_of("""
+[hosts.a]
+[hosts.b]
+[hosts.w]
+[tun]
+reclaim = false
+[tunnels.t]
+from = "a, b"
+to = "w"
+vars = { p = 8000 }
+local = ["{p}:localhost:80"]
+[[override]]
+from = "b"
+tunnels = ["t"]
+keep = "always"
+vars.p = 9000
+[tunnels.u]
+from = "a, b"
+to = "w"
+dynamic = ["1080"]
+reclaim = true
+[[exclude]]
+from = "b"
+to = "w"
+tunnels = ["u"]
+""", tmp_path)
+    t, u = cfg.tun.links(cfg.host("a"))
+    assert (t.tunnel.keep, t.forwards, t.tunnel.reclaim) == ("manual", [("local", "8000:localhost:80")], False)
+    assert u.tunnel.reclaim
+    [t] = cfg.tun.links(cfg.host("b"))
+    assert (t.tunnel.keep, t.forwards) == ("always", [("local", "9000:localhost:80")])
+    assert cfg.tun.tunnels["t"].keep == "manual"

@@ -34,20 +34,20 @@ def manifest_text(env, port, extra=""):
 port = {port}
 autotunnel = false
 
-[web.services.echo]
+[services.echo]
 command = ["{sys.executable}", "{BACKEND}", "--socket", "{{socket}}"]
 marker = ".proj"
 
-[web.services.solo]
+[services.solo]
 command = ["{sys.executable}", "{BACKEND}", "--port", "{{port}}"]
 listen = "tcp"
 singleton = true
 rewrite_host = true
 
-[web.services.ext]
+[services.ext]
 connect = "unix:{env}/ext.sock"
 
-[web.services.extcmd]
+[services.extcmd]
 command = ["{sys.executable}", "{BACKEND}", "--socket", "{{socket}}"]
 connect = "unix:$XDG_RUNTIME_DIR/extcmd.sock"
 {extra}"""
@@ -318,7 +318,7 @@ def test_set_config(env, cfg, proxy, tmp_path, caplog):
     logging.getLogger("dee").propagate = True
     assert get(cfg, "new.here.localhost")[0] == 404
     path = tmp_path / "config.toml"
-    path.write_text(path.read_text() + f'\n[web.services.new]\nconnect = "unix:{env}/new.sock"\n')
+    path.write_text(path.read_text() + f'\n[services.new]\nconnect = "unix:{env}/new.sock"\n')
     m = config.load(path)
     proxy.set_config(m.web.view(m, m.host("here")))
     proc = start_backend(env / "new.sock")
@@ -469,9 +469,59 @@ def test_builtin_files_overridable(tmp_path):
     path.write_text('[hosts.here]\n[web]\n')
     m = config.load(path)
     assert m.web.services["files"].command[1:5] == ["-m", "dee", "run", "files"]
-    path.write_text(f'[hosts.here]\n[web.services.files]\ncommand = ["my-server", "{{socket}}"]\n'
-                    f'[web.instances.here.files]\nwww = "{tmp_path}"\n')  # fmt: skip
+    path.write_text('[hosts.here]\n[[override]]\non = "*"\nservices = ["files"]\ncommand = ["my-server", "{socket}"]\n'
+                    f'[instances.www]\non = "here"\nservice = "files"\ndir = "{tmp_path}"\n')  # fmt: skip
     m = config.load(path)
     v = m.web.view(m, m.host("here"))
     assert v.services["files"].command == ["my-server", "{socket}"]
     assert v.declared == {("files", "www"): str(tmp_path)}
+
+
+@pytest.mark.parametrize("text, msg", [
+    ("[web]\nbogus = 1\n", "[web]: unknown keys ['bogus']"),
+    ('[web]\non = "nowhere"\n', "nowhere"),
+    ("[services.x]\n", "needs a 'command'"),
+    ('[services.x]\nconnect = "unix:/x"\nmarker = ".x"\n', "no marker or singleton"),
+    ('[services.x]\nconnect = "unix:/x"\nsingleton = false\n', "no marker or singleton"),
+    ('[services.x]\ncommand = [1]\n', "command must be"),
+    ('[services.x]\ncommand = "x"\nsingleton = true\n[instances.i]\non = "a"\nservice = "x"\ndir = "/"\n',
+     "needs no declaring"),
+    ('[services.x]\ncommand = "x"\non = "b"\n[instances.i]\non = "a"\nservice = "x"\ndir = "/"\n',
+     "x is not offered on a"),
+    ('[instances.i]\non = "a"\nservice = "files"\n', "needs dir"),
+    ('[instances.i]\non = "a"\nservice = "nope"\ndir = "/"\n', "nope"),
+])  # fmt: skip
+def test_bad_web_configs(tmp_path, text, msg):
+    with pytest.raises(config.ConfigError) as e:
+        config.parse("[hosts.a]\n[hosts.b]\n" + text, tmp_path / "c.toml")
+    assert msg in str(e.value)
+
+
+def test_instances_of_several_services(tmp_path):
+    m = config.parse('''
+[hosts.a]
+[hosts.b]
+[web]
+on = "a"
+[services.x]
+command = "x --dir '{dir} '"
+marker = ".x"
+[services.y]
+command = ["y"]
+[instances.i]
+on = "*"
+service = "x, y"
+dir = "/srv/i/.x"
+[[exclude]]
+on = "b"
+services = ["y"]
+[[exclude]]
+on = "b"
+service = "y"
+instances = ["i"]
+''', tmp_path / "c.toml")
+    a, b = (m.web.view(m, m.host(h)) for h in "ab")
+    assert a.enabled and not b.enabled
+    assert a.services["x"].command == ["x", "--dir", "{dir} "]
+    assert a.declared == {("x", "i"): "/srv/i", ("y", "i"): "/srv/i/.x"} and b.declared == {("x", "i"): "/srv/i"}
+    assert "y" not in b.services and b.elsewhere == {"y": ["a"]}

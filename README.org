@@ -26,26 +26,40 @@ loginctl enable-linger                   # optional: `always` units and tunnels 
 
 =dee install= (really its =dee sync=) writes dee's units to
 =~/.local/share/systemd/user=: =dee-sync.path= (runs =dee sync= when the
-manifest changes), the targets that enable units, and, on hosts with
+manifest or the hosts file changes), the targets that enable units, and, on hosts with
 tunnels or a web front door, the daemon's =dee.service=, =dee.socket=
 and =dee-web.socket=.  It never writes to =~/.config/systemd/user=, which
 vcsh shares.
 
 * The manifest
 
-=~/.config/dee/config.toml= (or =-c FILE=, =$DEE_CONFIG=).
-=examples/config.toml= is a full, commented one.
+Two files, which every account shares:
+
+- =~/.config/hosts.toml= (or =$HOSTS_CONFIG=) declares the accounts and
+  their tags.  Other tools read it too.
+- =~/.config/dee/config.toml= (or =-c FILE=, =$DEE_CONFIG=) says what
+  runs on them.
+
+=examples/hosts.toml= and =examples/config.toml= are full, commented ones.
 
 #+begin_src toml
+# ~/.config/hosts.toml
+[tags]                          # a host with the tag has these tags too
+homesync.tags = ["home"]
+worksync.tags = ["work"]
+
 [hosts.haiku]
-tags = ["home", "seat", "x11", "desktop", "homesync"]
+tags = ["homesync", "seat", "x11", "desktop"]
 id = 1                          # for port arithmetic in [tunnels]
 
 [hosts.wcgpu0]
-tags = ["work", "gpu", "desktop", "worksync"]
+tags = ["worksync", "gpu", "desktop"]
 account = "bviren"              # ssh to bviren@wcgpu0
 id = 5
+#+end_src
 
+#+begin_src toml
+# ~/.config/dee/config.toml
 [units.syncthing]               # systemd user units
 unit = "syncthing.service"
 on = "*"                        # host selector
@@ -61,20 +75,37 @@ local = ["{port}:localhost:22000"]
 remote = ["{port}:localhost:22000"]
 
 [web]                           # the web front door
-on = "haiku, hokum, hierocles, wcgpu0"
+on = "haiku, wcgpu0"
 port = 8484
 
-[web.services.maggie]
+[services.maggie]
 command = ["maggie"]
 marker = ".beads"
 env = { MAGGIE_ADDR = "unix:{socket}", MAGGIE_BEADS_DIR = "{dir}" }
 
-[web.instances.wcgpu0.maggie]   # started on the first visit
-xero = "~/dune/xero/.beads"
+[instances.xero]                # started on the first visit
+on = "wcgpu0"
+service = "maggie"              # one instance of each service selected
+dir = "~/dune/xero/.beads"
+
+[[override]]                    # other values on some hosts
+on = "haiku"
+units = ["syncthing"]
+keep = "session"
+
+[[exclude]]                     # or not there at all
+on = "wcgpu0"
+units = ["syncthing"]
 #+end_src
 
-*Selectors* (=on=, =from=, =to=) match host names and tags: =a+b= both,
-=!a= not, =a,b= either, =*= every declared host.
+*Selectors* (=on=, =from=, =to=, =service=) match names and tags: =a+b=
+both, =!a= not, =a,b= either, =*= every one declared.  An account that is
+not in the hosts file gets nothing.
+
+[[https://github.com/brettviren/teli][teli]] reads both files.  Its README has the rest of the language: tags
+for units (=[unit_tags]=), defaults, =unset=, and what happens when two
+rules disagree.  A manifest from before dee used teli needs
+[[file:docs/migrating.org][some changes]].
 
 * Commands
 

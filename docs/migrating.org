@@ -70,6 +70,33 @@ Old names, new names:
 | =web-ui tunnel HOST=                | =dee start tun web.HOST= (or just visit) |
 | =web-ui logs SERVICE INSTANCE=      | =dee logs web SERVICE INSTANCE=         |
 | =web-ui install=, =gen systemd=     | =dee sync=                              |
-| =[services.X]=, =[instances.H.X]=   | =[web.services.X]=, =[web.instances.H.X]= |
+| =[services.X]=, =[instances.H.X]=   | =[services.X]=, =[instances.NAME]= |
 | service =hosts = [...]=             | service =on = "selector"=               |
-| =[hosts.H] ssh=, =web_ui=           | =[hosts.H]=; =[web] peers=, =[web] dee= |
+| =[hosts.H] ssh=, =web_ui=           | =hosts.toml=; =[web] peers=, =[web] dee= |
+
+* From a manifest before teli
+
+dee now reads its files with [[https://github.com/brettviren/teli][teli]].  A manifest in the older format is an
+error, and nothing is changed by one: =dee sync= stops, and a running
+daemon keeps what it has.  So on each account, update dee and the files
+together:
+
+#+begin_src sh
+cd ~/dev/dee && git pull && uv tool install --editable . --reinstall   # this adds teli
+vcsh pull                                                              # the new files
+dee check && dee sync && dee restart daemon
+#+end_src
+
+| before                                   | now                                           |
+|------------------------------------------+-----------------------------------------------|
+| =[hosts.H]=                              | the same, in =~/.config/hosts.toml=           |
+| =[overrides.H.UNIT]= =dropin=            | =[[override]]= =on="H"=, =units=["UNIT"]=, =host_dropin= |
+| =[foreign.T]= =units=                    | =[tools.T]= =active= (=[foreign] units= stays) |
+| =[web.services.X]=                       | =[services.X]=                                |
+| =[web.instances.H.X]= =N = "DIR"=        | =[instances.N]= =on="H"=, =service="X"=, =dir="DIR"= |
+| =[web.services.files]= (replacing dee's) | =[[override]]= =on="*"=, =services=["files"]=, =command= |
+| =local = "..."= (and =remote=, =dynamic=, ...) | a list: =local = ["..."]=                |
+
+=dee add host= and =dee remove host= edit =hosts.toml=.  =$DEE_HOST=
+still says which host this is; =$TELI_HOST= says it to every tool that
+uses teli.

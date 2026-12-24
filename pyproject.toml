@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "click>=8.5.1",
     "tomlkit>=0.12",
+    "teli @ git+https://github.com/brettviren/teli",
 ]
 
 [project.scripts]
